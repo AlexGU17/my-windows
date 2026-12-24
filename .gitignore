@@ -1,0 +1,38 @@
+# Windows
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# Visual Studio, VS Code, JetBrains
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Сборка
+[Bb]in/
+[Oo]bj/
+[Dd]ebug/
+[Rr]elease/
+build/
+dist/
+node_modules/
+__pycache__/
+.venv/
+
+# Журналы, временные файлы и резервные копии
+*.log
+*.tmp
+*.bak
+backup*.reg
+
+# Секреты
+.env
+.env.*
+!.env.example
+*.pfx
+*.pem
+*.key
