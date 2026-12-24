@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.IO.Compression" />
+    <ProjectReference Include="..\..\src\HOrchestra.Core\HOrchestra.Core.csproj" />
+    <ProjectReference Include="..\..\src\HOrchestra.Hods\HOrchestra.Hods.csproj" />
+    <ProjectReference Include="..\..\src\HOrchestra.Agent\HOrchestra.Agent.csproj" />
+  </ItemGroup>
+</Project>

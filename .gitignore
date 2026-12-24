@@ -36,3 +36,6 @@ backup*.reg
 *.pfx
 *.pem
 *.key
+
+# H-Orchestra Code Studio
+app/out/

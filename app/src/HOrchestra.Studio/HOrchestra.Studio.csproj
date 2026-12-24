@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>HOrchestra.CodeStudio</AssemblyName>
+    <RootNamespace>HOrchestra.Studio</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Windows.Forms" />
+    <ProjectReference Include="..\HOrchestra.Core\HOrchestra.Core.csproj" />
+    <ProjectReference Include="..\HOrchestra.Hods\HOrchestra.Hods.csproj" />
+    <ProjectReference Include="..\HOrchestra.Agent\HOrchestra.Agent.csproj" />
+  </ItemGroup>
+</Project>

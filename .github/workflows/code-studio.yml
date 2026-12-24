@@ -1,0 +1,67 @@
+name: Code Studio
+
+on:
+  push:
+    paths: ['app/**', '.github/workflows/code-studio.yml']
+  pull_request:
+    paths: ['app/**', '.github/workflows/code-studio.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: code-studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Сборка
+        run: dotnet build app/CodeStudio.sln -c Release -warnaserror:CS4014
+
+      - name: Тесты
+        run: |
+          & app/out/Release/HOrchestra.Tests.exe --report app/out/report
+          if ($LASTEXITCODE -ne 0) { throw "Не пройдено тестов: $LASTEXITCODE" }
+
+      - name: Проверка интерфейса и снимки экранов
+        if: hashFiles('app/src/HOrchestra.Studio/App.xaml') != ''
+        run: |
+          $p = Start-Process app/out/Release/HOrchestra.CodeStudio.exe -ArgumentList '--selftest', "$PWD/app/out/screens" -PassThru
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Интерфейс не завершил самопроверку за 3 минуты' }
+          Get-Content app/out/screens/selftest.txt -Encoding UTF8 -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "Самопроверка интерфейса: код $($p.ExitCode)" }
+
+      - name: Установщик
+        if: hashFiles('app/installer/setup.iss') != ''
+        run: ./app/installer/package.ps1 -Commit $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID
+
+      - name: Установка, запуск, обновление и удаление
+        if: hashFiles('app/installer/setup.iss') != ''
+        run: ./app/installer/test-install.ps1
+
+      - name: Отчёты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/out/report
+            app/out/screens
+          if-no-files-found: ignore
+
+      - name: Установочный комплект
+        if: hashFiles('app/installer/setup.iss') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: H-Orchestra-Code-Studio
+          path: app/out/package
+          if-no-files-found: ignore

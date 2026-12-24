@@ -1,0 +1,50 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{F695E7D0-9422-4C72-9635-81D6A42418F5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HOrchestra.Core", "src\HOrchestra.Core\HOrchestra.Core.csproj", "{B99B0DFC-C71E-40EC-9C3B-673209562245}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HOrchestra.Hods", "src\HOrchestra.Hods\HOrchestra.Hods.csproj", "{DCBED93B-BC59-4B23-B043-2AAA54E8919C}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HOrchestra.Agent", "src\HOrchestra.Agent\HOrchestra.Agent.csproj", "{6E79994F-B1E2-4678-898B-B952CB82A09A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{18B84ECE-42FB-4057-8757-A49E006A4E8A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HOrchestra.Tests", "tests\HOrchestra.Tests\HOrchestra.Tests.csproj", "{23329754-C7E0-4573-A22E-F60179A228B3}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B99B0DFC-C71E-40EC-9C3B-673209562245}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B99B0DFC-C71E-40EC-9C3B-673209562245}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B99B0DFC-C71E-40EC-9C3B-673209562245}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B99B0DFC-C71E-40EC-9C3B-673209562245}.Release|Any CPU.Build.0 = Release|Any CPU
+		{DCBED93B-BC59-4B23-B043-2AAA54E8919C}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{DCBED93B-BC59-4B23-B043-2AAA54E8919C}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{DCBED93B-BC59-4B23-B043-2AAA54E8919C}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{DCBED93B-BC59-4B23-B043-2AAA54E8919C}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6E79994F-B1E2-4678-898B-B952CB82A09A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6E79994F-B1E2-4678-898B-B952CB82A09A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6E79994F-B1E2-4678-898B-B952CB82A09A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6E79994F-B1E2-4678-898B-B952CB82A09A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{23329754-C7E0-4573-A22E-F60179A228B3}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{23329754-C7E0-4573-A22E-F60179A228B3}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{23329754-C7E0-4573-A22E-F60179A228B3}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{23329754-C7E0-4573-A22E-F60179A228B3}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{B99B0DFC-C71E-40EC-9C3B-673209562245} = {F695E7D0-9422-4C72-9635-81D6A42418F5}
+		{DCBED93B-BC59-4B23-B043-2AAA54E8919C} = {F695E7D0-9422-4C72-9635-81D6A42418F5}
+		{6E79994F-B1E2-4678-898B-B952CB82A09A} = {F695E7D0-9422-4C72-9635-81D6A42418F5}
+		{23329754-C7E0-4573-A22E-F60179A228B3} = {18B84ECE-42FB-4057-8757-A49E006A4E8A}
+	EndGlobalSection
+EndGlobal
