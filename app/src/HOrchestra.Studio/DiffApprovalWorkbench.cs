@@ -129,7 +129,8 @@ namespace HOrchestra.Studio
                 fileCheck.Unchecked += (s, e) => ChangeFileSelection(patch.Id, file.Path, false);
                 card.Children.Add(fileCheck);
 
-                var hunks = _host.Patches.Hunks(file);
+                var hunks = file.Action == "delete" || file.Action == "rename" || file.Binary
+                    ? new List<Hunk>() : _host.Patches.Hunks(file);
                 if (hunks.Count > 0 && ready)
                 {
                     var actions = new WrapPanel();
