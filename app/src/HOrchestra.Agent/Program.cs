@@ -29,7 +29,7 @@ namespace HOrchestra.Agent
         private static int Main()
         {
             _out = Console.OpenStandardOutput();
-            var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+            var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false, true));
             ProcessSpec spec;
             try { spec = ProcessSpec.From(Json.ParseObj(input.ReadLine() ?? "")); }
             catch (Exception e) { Send(new JObj { ["t"] = "error", ["message"] = "Некорректное задание: " + e.Message }); return 2; }
