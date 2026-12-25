@@ -37,7 +37,7 @@ namespace HOrchestra.Tests
                 var plannedSteps = Enumerable.Range(1, 4).Select(i => Step(i.ToString(), "Модуль " + i, new[] { "mod" + i + ".py" }))
                     .Concat(new[] { Step("5", "Тест", new[] { "tests/test_mods.py" }, new[] { "1", "2", "3", "4" }, "tester") }).ToArray();
                 var taskId = e.Host.Projects.CreateTask(e.P.Id, "Сквозной E2E workflow", "Четыре независимых модуля и интеграционный тест.");
-                e.Llm.Handler = c => IsPlan(c) ? PlanJson(plannedSteps) : IsCritic(c) ? (FakeReply)"{\\"issues\\":[]}" : (FakeReply)Env.Finish;
+                e.Llm.Handler = c => IsPlan(c) ? PlanJson(plannedSteps) : IsCritic(c) ? (FakeReply)"{\"issues\":[]}"" : (FakeReply)Env.Finish;
                 var plan = await e.Host.Plans.GenerateAsync(e.Ctx(), e.P, taskId, "Создать четыре независимых модуля и интеграционный тест.");
                 Check.Eq("DRAFT", plan.Status, "генератор создаёт только черновик");
                 Check.True(e.Host.Plans.Get(plan.Id, plan.Version).Status == "DRAFT", "черновик записан в БД");
@@ -61,7 +61,7 @@ namespace HOrchestra.Tests
                 e.Llm.Handler = c =>
                 {
                     if (IsReview(c)) return Env.NoFindings;
-                    if (IsPlan(c) || IsCritic(c)) return IsPlan(c) ? PlanJson(plannedSteps) : (FakeReply)"{\\"issues\\":[]}";
+                    if (IsPlan(c) || IsCritic(c)) return IsPlan(c) ? PlanJson(plannedSteps) : (FakeReply)"{\"issues\":[]}"";
                     var id = System.Text.RegularExpressions.Regex.Match(c.User, @"Твой шаг (\d)").Groups[1].Value; if (owner.TryGetValue(id, out var o) && o != c.Provider) return FakeReply.Error(404, "модель недоступна");
                     if (Env.Step(c) == 1) { int n = Interlocked.Increment(ref now); lock (owner) max = Math.Max(max, n); Thread.Sleep(400); Interlocked.Decrement(ref now); if (e.Fingerprint() != before && id != "5") return FakeReply.Error(400, "основной каталог изменён"); return id == "5" ? Env.Propose("tests/test_mods.py", "create", "import unittest\nimport mod1, mod4\n\n\nclass M(unittest.TestCase):\n    def test_m(self):\n        self.assertEqual(mod1.v + mod4.v, 5)\n") : Env.Propose("mod" + id + ".py", "create", "v = " + id + "\n"); }
                     return Env.Finish;
