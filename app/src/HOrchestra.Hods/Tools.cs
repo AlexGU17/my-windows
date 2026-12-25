@@ -159,7 +159,7 @@ namespace HOrchestra.Hods
             token.ThrowIfCancellationRequested();
             if (!File.Exists(_agent)) throw new FileNotFoundException("Не найден Local Agent: " + _agent);
             bool win = Path.DirectorySeparatorChar == '\\';
-            var psi = new ProcessStartInfo(win ? _agent : "mono", win ? "" : CommandLine.Quote(_agent)) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = new UTF8Encoding(false) };
+            var psi = new ProcessStartInfo(win ? _agent : "mono", win ? "" : CommandLine.Quote(_agent)) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = new UTF8Encoding(false, true) };
             var r = new ToolResult { RunId = spec.RunId }; var so = new StringBuilder(); var se = new StringBuilder(); string error = null; bool exit = false;
             using (var p = Process.Start(psi))
             {
