@@ -114,7 +114,7 @@ namespace HOrchestra.Studio
                            "\nSHA-256: " + patch.ContentHash +
                            "\nУтверждение доступно только для PROPOSED. Для уже выбранных файлов/hunks повторное решение формирует новый ContentHash.";
             _diff.Text = _host.Patches.UnifiedDiff(patch);
-            _apply.IsEnabled = ready;
+            _apply.IsEnabled = ready && _host.Patches.HasSelectedChanges(patch);
             foreach (var file in patch.Files)
             {
                 var card = new StackPanel { Margin = new Thickness(6, 4, 6, 8) };

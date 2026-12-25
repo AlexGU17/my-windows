@@ -215,6 +215,8 @@ namespace HOrchestra.Hods
             if (f.Action == "delete" || f.Action == "rename" || f.Binary) return true;
             return Hunks(f).Any(h => h.Accepted && h.Lines.Any(l => l.Kind == '+' || l.Kind == '-'));
         }
+        
+        public bool HasSelectedChanges(Patch p) => p != null && p.Files.Any(HasAcceptedChanges);
 
         /// <summary>Содержимое с учётом отклонённых фрагментов.</summary>
         private byte[] Result(FileChange f)

@@ -128,7 +128,7 @@ namespace HOrchestra.Studio
             var list = new List<ConflictSourceChoice>();
             if (_selectedConflict != null)
             {
-                foreach (var id in _selectedConflict.PatchIds)
+                foreach (var id in _selectedConflict.Ids)
                 {
                     var patch = _host.Patches.Get(id);
                     var change = patch?.Files.FirstOrDefault(f =>
