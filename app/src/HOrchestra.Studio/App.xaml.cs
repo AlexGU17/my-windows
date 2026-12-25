@@ -109,6 +109,7 @@ namespace HOrchestra.Studio
                         "PASS task create/list service\n" +
                         "PASS central project logging\n" +
                         "PASS Tasks/Plan workflow workbench controls\n" +
+                        "PASS Diff/Approval, Code Review and Conflict workbench controls\n" +
                         "PASS main window layout and screenshot\n" +
                         "UI self-test completed.\n");
                     Shutdown(0);

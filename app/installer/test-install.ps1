@@ -35,9 +35,14 @@ function Invoke-UiSelfTest([string]$Executable, [string]$Name) {
     $target = Join-Path $testOutput $Name
     if (Test-Path $target) { Remove-Item $target -Recurse -Force }
     New-Item -ItemType Directory -Path $target -Force | Out-Null
-    & $Executable --selftest $target
-    if ($LASTEXITCODE -ne 0) { throw "Installed WPF self-test failed with exit code $LASTEXITCODE." }
+    $process = Start-Process -FilePath $Executable -ArgumentList @("--selftest", $target) -Wait -PassThru
     $report = Join-Path $target "selftest.txt"
+    if ($process.ExitCode -ne 0) {
+        if (Test-Path $report) {
+            Copy-Item $report (Join-Path $reportDir ("installed-ui-" + $Name + "-failed.txt")) -Force
+        }
+        throw "Installed WPF self-test failed with exit code $($process.ExitCode)."
+    }
     if (-not (Test-Path $report)) { throw "Installed WPF self-test did not emit $report." }
     $content = Get-Content $report -Raw -Encoding UTF8
     foreach ($required in @(
