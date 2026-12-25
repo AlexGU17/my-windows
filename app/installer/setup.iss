@@ -3,16 +3,6 @@
   #define AppVersion "0.1.0"
 #endif
 #define AppFileVersion "0.1.0.0"
-#ifndef SourceDir
-  #error SourceDir must be specified by package.ps1
-#endif
-#ifndef DotNetInstaller
-  #error DotNetInstaller must be specified by package.ps1
-#endif
-#ifndef OutputDir
-  #error OutputDir must be specified by package.ps1
-#endif
-
 [Setup]
 AppId={{E76F0F2C-A2B7-4C4D-BB8E-AB4DAD4B7921}
 AppName={#AppName}
@@ -26,7 +16,7 @@ DefaultGroupName=H-Orchestra Code Studio
 DisableProgramGroupPage=yes
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\HOrchestra.CodeStudio.exe
-OutputDir={#OutputDir}
+OutputDir=..\out\package
 OutputBaseFilename=H-Orchestra-Code-Studio-{#AppVersion}-x64
 VersionInfoCompany=H-Orchestra
 VersionInfoProductName={#AppName}
@@ -56,8 +46,8 @@ Name: "desktopicon"; Description: "Создать ярлык на рабочем
 
 [Files]
 ; Prerequisite is embedded in the setup but installed only when required.
-Source: "{#DotNetInstaller}"; DestDir: "{tmp}"; DestName: "ndp481.exe"; Flags: dontcopy
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\out\prereq\ndp481.exe"; DestDir: "{tmp}"; DestName: "ndp481.exe"; Flags: dontcopy
+Source: "..\out\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\H-Orchestra Code Studio"; Filename: "{app}\HOrchestra.CodeStudio.exe"

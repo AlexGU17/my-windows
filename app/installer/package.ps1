@@ -99,17 +99,15 @@ Write-Info "Compiling installer with $compiler."
 if (Test-Path $packageDir) {
     Get-ChildItem $packageDir -Force | Remove-Item -Recurse -Force
 }
-$arguments = @(
-    ('/DSourceDir="' + $publishDir + '"'),
-    ('/DDotNetInstaller="' + $runtimePath + '"'),
-    ('/DOutputDir="' + $packageDir + '"'),
-    ('/DAppVersion=' + $AppVersion)
-)
+if ($AppVersion -ne "0.1.0") {
+    throw "AppVersion must match the fixed installer metadata version in setup.iss (0.1.0)."
+}
 if (-not $Commit) { $Commit = "unknown" }
 if (-not $RunId) { $RunId = "manual" }
-Push-Location $repoRoot
+# setup.iss uses paths relative to app/installer; avoid passing absolute Windows paths to ISPP.
+Push-Location $PSScriptRoot
 try {
-    & $compiler @arguments $setupScript
+    & $compiler "setup.iss"
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (exit $LASTEXITCODE)." }
 }
 finally { Pop-Location }
