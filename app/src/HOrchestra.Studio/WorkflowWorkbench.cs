@@ -55,8 +55,8 @@ namespace HOrchestra.Studio
             _rejectPlanButton = Button("Отклонить план", RejectPlan_Click);
             _executeButton = Button("Запустить утверждённый план", ExecutePlan_Click);
             _cancelButton = Button("Отменить workflow", CancelWorkflow_Click);
-            _acceptResultButton = Button("Принять результат", (s, e) => DecideResult(true));
-            _rejectResultButton = Button("Отклонить результат", (s, e) => DecideResult(false));
+            _acceptResultButton = Button("Подтвердить итог", (s, e) => DecideResult(true));
+            _rejectResultButton = Button("Отклонить итоговый отчёт", (s, e) => DecideResult(false));
 
             Content = BuildContent();
             HasExpectedControls = _tasks != null && _planJson != null && _steps != null &&
@@ -422,7 +422,7 @@ namespace HOrchestra.Studio
             if (_report == null || _workflowContext == null) return;
             var answer = MessageBox.Show(Window.GetWindow(this),
                 (approve ? "Принять" : "Отклонить") + " итог операции " + _report.OperationId + "?\n\n" +
-                "Статус: " + _report.Status + "\nГотовность по Quality Gates: " + (_report.Ready ? "PASS" : "NOT READY"),
+                "Статус: " + _report.Status + "\nГотовность по Quality Gates: " + (_report.Ready ? "PASS" : "NOT READY") + "\n\nВажно: это решение фиксирует итоговый статус и не откатывает patch, уже применённые после отдельных подтверждений. Откат файлов — отдельная операция.",
                 "Итоговое решение", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
             if (answer != MessageBoxResult.Yes) return;
             try
