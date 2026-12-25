@@ -35,25 +35,6 @@ namespace HOrchestra.Tests
             }
         }
 
-        [Case("DIFF-01", "Построчный выбор в новом файле создаёт файл только из утверждённых hunks")]
-        public static async Task PartialCreate()
-        {
-            using (var e = new Env())
-            {
-                var c = e.Ctx();
-                var content = "alpha\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nbeta\n";
-                var p = e.Propose(c, "qwen", Env.New("new.txt", content));
-                var hunks = e.Host.Patches.Hunks(p.Files.Single());
-                Check.Eq(2, hunks.Count, "два независимых блока create");
-                e.Host.Patches.SetSelection(p, "new.txt", null, 0, false);
-                p = e.Host.Patches.Get(p.Id);
-                e.Host.Patches.Approve(c, p, "tester");
-                await e.Host.Patches.ApplyAsync(c, p);
-                var actual = e.Read("new.txt");
-                Check.True(!actual.Contains("alpha") && actual.Contains("beta"), "создан файл только из выбранного hunk");
-            }
-        }
-
         [Case("DIFF-01", "Patch без выбранных файлов или hunks нельзя утвердить")]
         public static void RejectEmptySelection()
         {

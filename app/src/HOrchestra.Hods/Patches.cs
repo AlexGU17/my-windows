@@ -224,7 +224,7 @@ namespace HOrchestra.Hods
             if (f.RejectedHunks.Count == 0 || f.Action != "update" && f.Action != "create") return target;
             if (f.Action == "create")
             {
-                var created = TextFile.Decode(target) ?? throw new InvalidDataException("Двоичный файл нельзя частично применить: " + f.Path);
+                if (TextFile.Decode(target) == null) throw new InvalidDataException("Двоичный файл нельзя частично применить: " + f.Path);
                 return TextFile.Default(f.Path).Encode(Diff.ApplyAccepted("", Hunks(f)));
             }
             var old = TextFile.Decode(_blobs.Get(f.BaseHash)) ?? throw new InvalidDataException("Двоичный файл нельзя частично применить: " + f.Path);
