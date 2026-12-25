@@ -80,6 +80,8 @@ namespace HOrchestra.Studio
             var window = new MainWindow(_host);
             MainWindow = window;
             window.Show();
+            if (!window.WorkflowWorkbenchSelfTest())
+                throw new InvalidOperationException("Tasks/Plan workflow workbench controls were not initialized.");
 
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {
@@ -106,6 +108,7 @@ namespace HOrchestra.Studio
                         "PASS project open/list service\n" +
                         "PASS task create/list service\n" +
                         "PASS central project logging\n" +
+                        "PASS Tasks/Plan workflow workbench controls\n" +
                         "PASS main window layout and screenshot\n" +
                         "UI self-test completed.\n");
                     Shutdown(0);

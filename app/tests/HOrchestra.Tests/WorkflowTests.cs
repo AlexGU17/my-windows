@@ -23,7 +23,7 @@ namespace HOrchestra.Tests
             using (var e = new Env(false, E_Intelligence.Sample))
             {
                 e.Consent(); var before = e.Fingerprint(); e.Llm.Handler = c => IsPlan(c) ? PlanJson(Step("1", "Изменить add", new[] { "core/calc.py" })) : IsCritic(c) ? (c.Provider == "qwen" ? FakeReply.Error(400) : (FakeReply)"{\"issues\":[{\"severity\":\"HIGH\",\"text\":\"нет теста на отрицательные\"}]}") : (FakeReply)"{}"; var t = e.Host.Projects.CreateTask(e.P.Id, "Изменить публичный add", ""); var p = await e.Host.Plans.GenerateAsync(e.Ctx(), e.P, t, "Изменить публичную функцию add"); Check.Eq(before, e.Fingerprint(), "файлы"); Check.True(p.Remarks.Any(r => r.StartsWith("deepseek [HIGH]")) && p.Remarks.Any(r => r.StartsWith("gigachat [HIGH]")) && p.Remarks.Any(r => r.StartsWith("qwen: замечания не получены")), string.Join("|", p.Remarks)); Check.Eq("изменение публичного API", p.Impact.Str("category")); var critics = e.Llm.Calls.Where(IsCritic).ToList(); Check.True(critics.Count == 3 && critics.All(c => !c.User.Contains("отрицательные")), "критики не видят чужих выводов");
-                Check.Throws<DeniedException>(() => e.Host.Workflow.ExecuteAsync(e.Ctx(), e.P, p, e.Gate).GetAwaiter().GetResult(), "неутверждённый план"); e.Host.Plans.Approve(e.Ctx(), p, "u"); Check.Throws<SqliteException>(() => e.Host.Db.Exec("UPDATE plans SET body='{}' WHERE plan_id=?", p.Id), "неизменяемость"); p.Goal = "другая цель"; Check.Throws<DeniedException>(() => e.Host.Workflow.ExecuteAsync(e.Ctx(), e.P, p, e.Gate).GetAwaiter().GetResult(), "подмена плана"); e.Host.Plans.Save(p, e.Root); Check.Eq(2, p.Version); Check.Eq("APPROVED", e.Host.Plans.Get(p.Id, 1).Status); Check.Throws<DeniedException>(() => e.Host.Workflow.ExecuteAsync(e.Ctx(AutonomyMode.Plan), e.P, e.Host.Plans.Get(p.Id, 1), e.Gate).GetAwaiter().GetResult(), "режим Plan"); Check.Eq(before, e.Fingerprint());
+                Check.Throws<DeniedException>(() => e.Host.Workflow.ExecuteAsync(e.Ctx(), e.P, p, e.Gate).GetAwaiter().GetResult(), "неутверждённый план"); e.Host.Plans.Approve(e.Ctx(), p, "u"); Check.Throws<SqliteException>(() => e.Host.Db.Exec("UPDATE plans SET body='{}' WHERE plan_id=?", p.Id), "неизменяемость"); p.Goal = "другая цель"; Check.Throws<DeniedException>(() => e.Host.Workflow.ExecuteAsync(e.Ctx(), e.P, p, e.Gate).GetAwaiter().GetResult(), "подмена плана"); e.Host.Plans.Save(p, e.Root); Check.Eq(2, p.Version); Check.Eq("SUPERSEDED", e.Host.Plans.Get(p.Id, 1).Status, "новая редакция отзывает approval прежней версии"); Check.Throws<DeniedException>(() => e.Host.Workflow.ExecuteAsync(e.Ctx(AutonomyMode.Plan), e.P, e.Host.Plans.Get(p.Id, 1), e.Gate).GetAwaiter().GetResult(), "режим Plan"); Check.Eq(before, e.Fingerprint());
                 var bad = Plan.FromBody(Json.ParseObj(PlanJson(Step("1", "a", new[] { "a" }, new[] { "2" }), Step("2", "b", new[] { "b" }, new[] { "1" })))); Check.Throws<InvalidDataException>(() => bad.Validate(e.Root), "цикл"); Check.Throws<WorkspaceViolationException>(() => Plan.FromBody(Json.ParseObj(PlanJson(Step("1", "a", new[] { "../x" })))).Validate(e.Root), "файл вне проекта");
             }
         }
@@ -33,18 +33,42 @@ namespace HOrchestra.Tests
         {
             using (var e = new Env(false, E_Intelligence.PyOnly))
             {
-                e.NeedPython(); e.Consent(); var plan = await Approved(e, Enumerable.Range(1, 4).Select(i => Step(i.ToString(), "Модуль " + i, new[] { "mod" + i + ".py" })).Concat(new[] { Step("5", "Тест", new[] { "tests/test_mods.py" }, new[] { "1", "2", "3", "4" }, "tester") }).ToArray()); int now = 0, max = 0; var before = e.Fingerprint();
+                e.NeedPython(); e.Consent();
+                var plannedSteps = Enumerable.Range(1, 4).Select(i => Step(i.ToString(), "Модуль " + i, new[] { "mod" + i + ".py" }))
+                    .Concat(new[] { Step("5", "Тест", new[] { "tests/test_mods.py" }, new[] { "1", "2", "3", "4" }, "tester") }).ToArray();
+                var taskId = e.Host.Projects.CreateTask(e.P.Id, "Сквозной E2E workflow", "Четыре независимых модуля и интеграционный тест.");
+                e.Llm.Handler = c => IsPlan(c) ? PlanJson(plannedSteps) : IsCritic(c) ? (FakeReply)"{\\"issues\\":[]}" : (FakeReply)Env.Finish;
+                var plan = await e.Host.Plans.GenerateAsync(e.Ctx(), e.P, taskId, "Создать четыре независимых модуля и интеграционный тест.");
+                Check.Eq("DRAFT", plan.Status, "генератор создаёт только черновик");
+                Check.True(e.Host.Plans.Get(plan.Id, plan.Version).Status == "DRAFT", "черновик записан в БД");
+                e.Host.Plans.Approve(e.Ctx().ForTask(taskId), plan, "u");
+                Check.Eq("APPROVED", e.Host.Plans.Get(plan.Id, plan.Version).Status, "явное утверждение плана");
+                int now = 0, max = 0; var before = e.Fingerprint();
                 // Разные шаги обслуживают разные провайдеры: остальные временно недоступны для чужих шагов.
                 var owner = new Dictionary<string, string> { ["1"] = "deepseek", ["2"] = "qwen", ["3"] = "gigachat", ["4"] = "yandexgpt" };
+                e.Gate.OnPatch = patch =>
+                {
+                    // Пока пользователь не подтвердил patch, соответствующая группа файлов остаётся вне основного проекта.
+                    if (patch.Files.Any(f => f.Path.StartsWith("mod", StringComparison.OrdinalIgnoreCase)))
+                        Check.True(Enumerable.Range(1, 4).All(i => !e.Exists("mod" + i + ".py")), "модули не записываются до approval");
+                    else
+                    {
+                        Check.True(Enumerable.Range(1, 4).All(i => e.Exists("mod" + i + ".py")), "зависимые шаги выполняются после patch предыдущего уровня");
+                        Check.True(!e.Exists("tests/test_mods.py"), "тестовый patch не записывается до approval");
+                    }
+                    return true;
+                };
                 e.Llm.Handler = c =>
                 {
-                    if (IsReview(c)) return Env.NoFindings; var id = System.Text.RegularExpressions.Regex.Match(c.User, @"Твой шаг (\d)").Groups[1].Value; if (owner.TryGetValue(id, out var o) && o != c.Provider) return FakeReply.Error(404, "модель недоступна");
+                    if (IsReview(c)) return Env.NoFindings;
+                    if (IsPlan(c) || IsCritic(c)) return IsPlan(c) ? PlanJson(plannedSteps) : (FakeReply)"{\\"issues\\":[]}";
+                    var id = System.Text.RegularExpressions.Regex.Match(c.User, @"Твой шаг (\d)").Groups[1].Value; if (owner.TryGetValue(id, out var o) && o != c.Provider) return FakeReply.Error(404, "модель недоступна");
                     if (Env.Step(c) == 1) { int n = Interlocked.Increment(ref now); lock (owner) max = Math.Max(max, n); Thread.Sleep(400); Interlocked.Decrement(ref now); if (e.Fingerprint() != before && id != "5") return FakeReply.Error(400, "основной каталог изменён"); return id == "5" ? Env.Propose("tests/test_mods.py", "create", "import unittest\nimport mod1, mod4\n\n\nclass M(unittest.TestCase):\n    def test_m(self):\n        self.assertEqual(mod1.v + mod4.v, 5)\n") : Env.Propose("mod" + id + ".py", "create", "v = " + id + "\n"); }
                     return Env.Finish;
                 };
                 var ctx = e.Ctx(); var r = await e.Host.Workflow.ExecuteAsync(ctx, e.P, plan, e.Gate); Check.Eq("COMPLETED", r.Status, r.ToText()); Check.True(max >= 3, "параллельность: " + max); var par = r.Agents.Take(4).ToList(); Check.Eq(4, par.Select(a => a.Provider).Distinct().Count(), "четыре модели"); Check.Eq(4, par.Select(a => a.Workspace).Distinct().Count(), "отдельные workspace"); Check.True(par.All(a => !Directory.Exists(a.Workspace)), "копии удалены"); Check.True(Enumerable.Range(1, 4).All(i => e.Read("mod" + i + ".py") == "v = " + i + "\n"), "результат");
                 foreach (var v in r.Reviews) Check.True(v.State == "COMPLETED" && !e.Host.Patches.Get(v.PatchId).AuthorProvider.Split(',').Contains(v.Reviewer), "автор не рецензирует себя: " + v.Reviewer); string S(string id) => r.Gates.First(g => g.Id == id).Status; Check.Eq("PASS PASS PASS PASS NOT TESTED PASS PASS PASS PENDING", string.Join(" ", r.Gates.Select(g => g.Status)), r.ToText()); Check.True(!r.Ready, "без решения пользователя не готово"); e.Host.Workflow.Decide(ctx, r, true, "u"); Check.True(!r.Ready && S("G9") == "APPROVED", "G5 NOT TESTED не даёт готовности (QUAL-02)");
-                e.Host.Log.Flush(); var ev = e.Host.Log.Search(r.OperationId, limit: 5000).Select(x => x.Str("event_name")).Distinct().ToList(); foreach (var k in new[] { "operation.created", "provider.request.completed", "agent.started", "tool.call", "patch.proposed", "patch.approved", "checkpoint.created", "patch.applied", "hook.triggered", "tool.started", "test.completed", "review.completed", "quality_gate.completed", "operation.completed" }) Check.True(ev.Contains(k), "нет события " + k); Check.True(File.Exists(Path.Combine(e.Host.Paths.Artifacts, r.OperationId, "report.txt")), "отчёт"); Check.True(e.Host.Log.VerifyAuditChain() == null, "аудит");
+                e.Host.Log.Flush(); var ev = e.Host.Log.Search(r.OperationId, limit: 5000).Select(x => x.Str("event_name")).Distinct().ToList(); foreach (var k in new[] { "operation.created", "plan.generated", "plan.approved", "provider.request.completed", "agent.started", "tool.call", "patch.proposed", "patch.approved", "checkpoint.created", "patch.applied", "hook.triggered", "tool.started", "test.completed", "review.completed", "quality_gate.completed", "operation.completed" }) Check.True(ev.Contains(k), "нет события " + k); Check.True(File.Exists(Path.Combine(e.Host.Paths.Artifacts, r.OperationId, "report.txt")), "отчёт"); Check.True(e.Host.Log.VerifyAuditChain() == null, "аудит");
             }
         }
 

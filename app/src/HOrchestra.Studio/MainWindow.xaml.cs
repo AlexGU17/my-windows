@@ -37,9 +37,9 @@ namespace HOrchestra.Studio
             ["Dashboard"] = "Текущее состояние локальной среды, проектов, задач и запущенных агентов.",
             ["Projects"] = "Локальные проекты и их рабочие каталоги.",
             ["Project Map"] = "Файлы, символы и зависимости, полученные Project Intelligence Engine.",
-            ["Tasks / Plan"] = "Задачи проекта. Полный визуальный редактор планов пока не подключён.",
+            ["Tasks / Plan"] = "Создание задач, генерация и редактирование версий плана, approvals и запуск HODS DevelopmentWorkflow.",
             ["AI Council"] = "Настроенные провайдеры и их модели. Доступность API подтверждается отдельным тестом подключения.",
-            ["Agent Dashboard"] = "Агенты, запущенные в текущем процессе StudioHost.",
+            ["Agent Dashboard"] = "Состояния, pause/resume/cancel и дополнительные указания для работающих HODS-агентов.",
             ["Workspace / Code"] = "Список безопасно индексированных файлов и просмотр содержимого.",
             ["Diff / Approval"] = "История patch и их статусы; построчный редактор diff будет следующим этапом.",
             ["Terminal"] = "Запуск локальных команд через HODS Tool Broker с обязательным запросом разрешения.",
@@ -235,18 +235,17 @@ namespace HOrchestra.Studio
 
         private UIElement BuildTasksPage()
         {
-            var page = Page();
-            page.Children.Add(ActionButton("Создать задачу", NewTask_Click));
-            page.Children.Add(SectionHeader(_currentProject == null ? "Выберите проект" : "Задачи: " + _currentProject.Name));
-            page.Children.Add(CreateGrid(_currentProject == null
-                ? new List<TaskView>()
-                : _host.Projects.Tasks(_currentProject.Id).Select(t => new TaskView(t)), 360));
-            page.Children.Add(InfoCard("Plan Mode",
-                "Хранилище задач подключено. Визуальный редактор дерева плана, зависимости шагов и экран approvals ещё не подключены."));
-            return page;
+            return new WorkflowWorkbench(_host, _currentProject);
         }
 
-        private UIElement BuildAiCouncilPage()
+        internal bool WorkflowWorkbenchSelfTest()
+        {
+            var project = _currentProject ?? _host.Projects.List().FirstOrDefault();
+            var view = new WorkflowWorkbench(_host, project);
+            return view.HasExpectedControls && view.Content != null;
+        }
+
+                private UIElement BuildAiCouncilPage()
         {
             var page = Page();
             page.Children.Add(InfoCard("Provider Registry",
@@ -261,12 +260,43 @@ namespace HOrchestra.Studio
         {
             var page = Page();
             page.Children.Add(InfoCard("Agent Runtime",
-                "Состояния берутся из текущего AgentRuntime. Агенты из завершённых предыдущих запусков приложения здесь пока не восстанавливаются."));
-            page.Children.Add(CreateGrid(CurrentAgentRows(), 380));
+                "Управление выполняется через AgentRuntime. Рабочие копии агентов изолированы; изменение основного проекта возможно только после отдельного approval patch."));
+            var grid = CreateGrid(CurrentAgentRows(), 300);
+            page.Children.Add(grid);
+            var command = new TextBox { Margin = new Thickness(3), MinWidth = 260 };
+            page.Children.Add(SectionHeader("Управление выбранным агентом"));
+            page.Children.Add(command);
+            var actions = new WrapPanel();
+            actions.Children.Add(ActionButton("Пауза", (s, e) =>
+            {
+                var row = grid.SelectedItem as AgentView;
+                if (row != null) _host.Agents.Pause(row.AgentId);
+            }));
+            actions.Children.Add(ActionButton("Продолжить", (s, e) =>
+            {
+                var row = grid.SelectedItem as AgentView;
+                if (row != null) _host.Agents.Resume(row.AgentId);
+            }));
+            actions.Children.Add(ActionButton("Отменить агента", (s, e) =>
+            {
+                var row = grid.SelectedItem as AgentView;
+                if (row == null) return;
+                var answer = MessageBox.Show(this, "Отменить агентскую задачу «" + row.Task + "»?",
+                    "Отмена агента", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                if (answer == MessageBoxResult.Yes) _host.Agents.Cancel(row.AgentId);
+            }));
+            actions.Children.Add(ActionButton("Передать указание", (s, e) =>
+            {
+                var row = grid.SelectedItem as AgentView;
+                if (row == null || string.IsNullOrWhiteSpace(command.Text)) return;
+                _host.Agents.Instruct(row.AgentId, command.Text.Trim());
+                command.Clear();
+            }));
+            page.Children.Add(actions);
             return page;
         }
 
-        private UIElement BuildProjectMapPage()
+                private UIElement BuildProjectMapPage()
         {
             var page = Page();
             var summary = TextBoxBlock("Индексация ещё не выполнялась.");
@@ -351,16 +381,69 @@ namespace HOrchestra.Studio
                 page.Children.Add(InfoCard("Diff / Approval", "Выберите проект."));
                 return page;
             }
-            var patches = _host.Patches.ForProject(_currentProject.Id)
-                .Select(p => new PatchView(p.Id, p.Status, p.Risk, p.AuthorProvider, p.Files.Count,
-                    string.Join(", ", p.Files.Select(f => f.Target))));
-            page.Children.Add(InfoCard("Patch history",
-                "Показаны сохранённые предложения изменений. Из этого экрана нельзя применить patch: требуется отдельный approval workflow."));
-            page.Children.Add(CreateGrid(patches, 360));
+
+            var rows = _host.Patches.ForProject(_currentProject.Id).Select(p => new PatchHistoryItem(p)).ToList();
+            var grid = CreateGrid(rows, 230);
+            var diff = new TextBox
+            {
+                IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap,
+                FontFamily = new FontFamily("Consolas"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 300, Margin = new Thickness(3)
+            };
+            var status = TextBoxBlock("Выберите patch для просмотра.");
+            grid.SelectionChanged += (s, e) =>
+            {
+                var row = grid.SelectedItem as PatchHistoryItem;
+                var patch = row == null ? null : _host.Patches.Get(row.PatchId);
+                if (patch == null) { diff.Clear(); return; }
+                diff.Text = _host.Patches.UnifiedDiff(patch);
+                status.Text = "Patch: " + patch.Id + "\nСтатус: " + patch.Status + "\nРиск: " + patch.Risk +
+                              "\nАвтор: " + (patch.AuthorProvider ?? patch.AgentId ?? "—") +
+                              "\nSHA-256: " + patch.ContentHash +
+                              "\nФайлы: " + string.Join(", ", patch.Files.Select(f => f.Action + " " + f.Target));
+            };
+
+            page.Children.Add(InfoCard("Patch Review",
+                "Выберите предложение и изучите полный unified diff. Для PROPOSED patch доступно модальное утверждение или отклонение; применение выполняется PatchManager с повторной проверкой хешей, workspace boundary, hooks и checkpoint."));
+            page.Children.Add(grid);
+            page.Children.Add(status);
+            page.Children.Add(SectionHeader("Unified diff"));
+            page.Children.Add(diff);
+            page.Children.Add(ActionButton("Рассмотреть, утвердить и применить / отклонить", async (s, e) =>
+            {
+                var row = grid.SelectedItem as PatchHistoryItem;
+                var patch = row == null ? null : _host.Patches.Get(row.PatchId);
+                if (patch == null) { status.Text = "Сначала выберите patch."; return; }
+                if (patch.Status != "PROPOSED") { status.Text = "Решение доступно только для PROPOSED. Текущий статус: " + patch.Status; return; }
+
+                var ctx = _host.NewOperation(_currentProject, AutonomyMode.Supervised).ForTask(patch.TaskId);
+                _host.Projects.StartOperation(ctx, "patch-review");
+                try
+                {
+                    var approver = new WpfPatchApprover(_host, this);
+                    bool approved = await approver.ApproveAsync(ctx, patch, "Ручная проверка из Diff / Approval", new List<ReviewPass>());
+                    if (approved)
+                    {
+                        await _host.Patches.ApplyAsync(ctx, patch, _currentProject.Policy);
+                        status.Text = "Patch применён: " + patch.Id + ". Checkpoint: " + (patch.CheckpointId ?? "—");
+                    }
+                    else status.Text = "Patch отклонён: " + patch.Id + ". Файлы не изменялись.";
+                    _host.Projects.FinishOperation(ctx, patch.Status, status.Text);
+                }
+                catch (Exception ex)
+                {
+                    _host.Projects.FinishOperation(ctx, "FAILED", ex.Message);
+                    status.Text = "FAIL: " + ex.Message;
+                    MessageBox.Show(this, ex.Message, "Patch не применён", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+                grid.ItemsSource = _host.Patches.ForProject(_currentProject.Id).Select(p => new PatchHistoryItem(p)).ToList();
+                diff.Text = _host.Patches.UnifiedDiff(_host.Patches.Get(patch.Id));
+                RefreshLogs();
+            }));
             return page;
         }
 
-        private UIElement BuildTerminalPage()
+                private UIElement BuildTerminalPage()
         {
             var page = Page();
             if (_currentProject == null)

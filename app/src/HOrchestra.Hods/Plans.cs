@@ -76,7 +76,7 @@ namespace HOrchestra.Hods
             p.Validate(root); p.CreatedAt = Time.Now();
             _db.Tx(() =>
             {
-                if (p.Id == null) { p.Id = Ids.New("plan"); p.Version = 1; } else { p.Version = (int)_db.Scalar("SELECT COALESCE(MAX(version),0) FROM plans WHERE plan_id=?", p.Id) + 1; _db.Exec("UPDATE plans SET status='SUPERSEDED' WHERE plan_id=? AND status='DRAFT'", p.Id); }
+                if (p.Id == null) { p.Id = Ids.New("plan"); p.Version = 1; } else { p.Version = (int)_db.Scalar("SELECT COALESCE(MAX(version),0) FROM plans WHERE plan_id=?", p.Id) + 1; _db.Exec("UPDATE plans SET status='SUPERSEDED' WHERE plan_id=? AND status IN ('DRAFT','APPROVED')", p.Id); }
                 p.Status = "DRAFT"; p.ApprovedBy = null; _db.Exec("INSERT INTO plans(plan_id,version,task_id,author,status,body,created_at) VALUES(?,?,?,?,?,?,?)", p.Id, p.Version, p.TaskId, p.Author, p.Status, Json.Write(p.Body()), p.CreatedAt);
             });
             return p;
