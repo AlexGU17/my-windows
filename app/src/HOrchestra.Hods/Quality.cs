@@ -35,7 +35,7 @@ namespace HOrchestra.Hods
             var parts = patch.Sources.Count > 0 ? patch.Sources.Select(_patches.Get).Where(p => p != null).ToList() : new List<Patch> { patch }; var res = new List<ReviewPass>();
             foreach (var p in parts)
             {
-                int need = patch.Risk == "HIGH" ? 2 : 1; var used = Authors(p); var text = _patches.UnifiedDiff(p); var diff = new List<Fragment> { new Fragment { Source = "diff", Text = text, Priority = 10 } };
+                int need = patch.Risk == "HIGH" ? 2 : 1; var used = Authors(p); var text = _patches.SelectedUnifiedDiff(p); var diff = new List<Fragment> { new Fragment { Source = "diff", Text = text, Priority = 10 } };
                 var tasks = new List<Task<ReviewPass>>();
                 for (int i = 0; i < need; i++)
                 {
@@ -106,7 +106,7 @@ namespace HOrchestra.Hods
         /// <summary>Повторная проверка замечания по исправляющему patch. Закрыть замечание без неё нельзя (REVIEW-03).</summary>
         public async Task<bool> RecheckAsync(OperationContext c, Project project, Finding f, Patch fix)
         {
-            var ex = Authors(fix); var r = await _gw.AskAsync(c, "reviewer", "Ты независимый рецензент. Реши, устраняет ли изменение замечание. Верни только JSON {\"fixed\":true|false,\"reason\":\"\"}.", "Замечание [" + f.Severity + "] " + f.File + ":" + f.LineFrom + "\n" + f.Rationale, new List<Fragment> { new Fragment { Source = "diff", Text = _patches.UnifiedDiff(fix), Priority = 10 } }, project.Policy, true, ex).ConfigureAwait(false);
+            var ex = Authors(fix); var r = await _gw.AskAsync(c, "reviewer", "Ты независимый рецензент. Реши, устраняет ли изменение замечание. Верни только JSON {\"fixed\":true|false,\"reason\":\"\"}.", "Замечание [" + f.Severity + "] " + f.File + ":" + f.LineFrom + "\n" + f.Rationale, new List<Fragment> { new Fragment { Source = "diff", Text = _patches.SelectedUnifiedDiff(fix), Priority = 10 } }, project.Policy, true, ex).ConfigureAwait(false);
             var j = r.Ok ? Json.ExtractObj(r.Result.Text) : null; if (j == null) { f.Status = "NEEDS_RECHECK"; f.Resolution = "Повторная проверка не выполнена: " + r.Explanation; Save(f); return false; }
             f.Status = j.Bool("fixed") ? "VERIFIED" : "OPEN"; f.Resolution = r.Result.ProviderId + ", patch " + fix.Id + ": " + Sanitizer.Redact(j.Str("reason", "")); Save(f); _log.Audit("review.rechecked", c, new JObj { ["review_id"] = f.Id, ["status"] = f.Status, ["patch_id"] = fix.Id }); return f.Status == "VERIFIED";
         }

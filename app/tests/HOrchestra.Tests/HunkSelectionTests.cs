@@ -52,7 +52,7 @@ namespace HOrchestra.Tests
         }
 
         [Case("REVIEW-01", "История проходов ревью хранит успешные и NOT TESTED результаты без findings")]
-        public async Task ReviewPassHistory()
+        public static async Task ReviewPassHistory()
         {
             using (var e = new Env(false, "src.txt", "hello\n"))
             {

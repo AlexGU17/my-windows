@@ -589,7 +589,7 @@ namespace HOrchestra.Studio
 
         private bool ShowApproval(Patch patch, string title, List<ReviewPass> reviews)
         {
-            var diff = _host.Patches.UnifiedDiff(patch) ?? "";
+            var diff = _host.Patches.SelectedUnifiedDiff(patch) ?? "";
             if (diff.Length > 300000) diff = diff.Substring(0, 300000) + Environment.NewLine + "[diff усечён до 300 КБ]";
             var summary = new StringBuilder();
             summary.AppendLine("Задача: " + (title ?? "—"));
