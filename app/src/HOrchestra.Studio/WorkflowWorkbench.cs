@@ -28,6 +28,7 @@ namespace HOrchestra.Studio
         private readonly TextBox _reportText = new TextBox();
         private readonly TextBox _status = new TextBox();
         private readonly DataGrid _steps = new DataGrid();
+        private readonly WorkflowConflictPanel _conflictPanel;
         private readonly Button _generateButton;
         private readonly Button _saveVersionButton;
         private readonly Button _approvePlanButton;
@@ -57,6 +58,7 @@ namespace HOrchestra.Studio
             _cancelButton = Button("Отменить workflow", CancelWorkflow_Click);
             _acceptResultButton = Button("Подтвердить итог", (s, e) => DecideResult(true));
             _rejectResultButton = Button("Отклонить итоговый отчёт", (s, e) => DecideResult(false));
+            _conflictPanel = new WorkflowConflictPanel(_host, _project);
 
             Content = BuildContent();
             HasExpectedControls = _tasks != null && _planJson != null && _steps != null &&
@@ -169,6 +171,7 @@ namespace HOrchestra.Studio
             _reportText.Margin = new Thickness(3);
             root.Children.Add(new TextBlock { Text = "Отчёт workflow / Quality Gates / операция", Margin = new Thickness(4, 7, 4, 1) });
             root.Children.Add(_reportText);
+            root.Children.Add(_conflictPanel);
 
             SetPlanActions(false);
             SetResultActions(false);
@@ -244,6 +247,7 @@ namespace HOrchestra.Studio
             _report = null;
             _workflowContext = null;
             _reportText.Clear();
+            _conflictPanel.SetReport(null);
             RenderPlan();
             SetResultActions(false);
             _status.Text = "Задача: " + task.Title + " · статус: " + task.Status;
@@ -388,6 +392,7 @@ namespace HOrchestra.Studio
                     new WpfPatchApprover(_host, Window.GetWindow(this)),
                     message => Dispatcher.BeginInvoke(new Action(() => _status.Text = message)));
                 _reportText.Text = _report.ToText();
+                _conflictPanel.SetReport(_report);
                 SetResultActions(true);
                 _status.Text = "Workflow завершён: " + _report.Status + ". Итоговое решение пользователя ещё не принято.";
             }

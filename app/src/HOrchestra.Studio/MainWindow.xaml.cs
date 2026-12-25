@@ -44,7 +44,7 @@ namespace HOrchestra.Studio
             ["Diff / Approval"] = "История patch и их статусы; построчный редактор diff будет следующим этапом.",
             ["Terminal"] = "Запуск локальных команд через HODS Tool Broker с обязательным запросом разрешения.",
             ["Build & Tests"] = "Обнаруженные профили сборки и тестирования. Каждый запуск выполняется через Tool Broker.",
-            ["Code Review"] = "NOT TESTED: визуальный редактор замечаний и повторное ревью ещё не подключены.",
+            ["Code Review"] = "Независимые проходы ревью, история SHA-256, findings, документированный waiver и повторная проверка исправлений.",
             ["Skills / Hooks"] = "NOT TESTED: каталог и редактор Skills/Hooks пока не подключены к UI.",
             ["Memory / Sessions"] = "NOT TESTED: управление памятью и восстановлением сессий ещё не подключено к UI.",
             ["MCP / Plugins"] = "NOT TESTED: MCP connector и Plugin System не реализованы в текущей ветке.",
@@ -193,6 +193,7 @@ namespace HOrchestra.Studio
                 case "Agent Dashboard": ScreenContent.Content = BuildAgentPage(); break;
                 case "Workspace / Code": ScreenContent.Content = BuildWorkspacePage(); break;
                 case "Diff / Approval": ScreenContent.Content = BuildDiffPage(); break;
+                case "Code Review": ScreenContent.Content = BuildCodeReviewPage(); break;
                 case "Terminal": ScreenContent.Content = BuildTerminalPage(); break;
                 case "Build & Tests": ScreenContent.Content = BuildAndTestPage(); break;
                 case "Logs / Audit": ScreenContent.Content = BuildLogsPage(); break;
@@ -242,7 +243,13 @@ namespace HOrchestra.Studio
         {
             var project = _currentProject ?? _host.Projects.List().FirstOrDefault();
             var view = new WorkflowWorkbench(_host, project);
-            return view.HasExpectedControls && view.Content != null;
+            var diff = new DiffApprovalWorkbench(_host, project);
+            var review = new CodeReviewWorkbench(_host, project);
+            var conflicts = new WorkflowConflictPanel(_host, project);
+            return view.HasExpectedControls && view.Content != null &&
+                   diff.HasExpectedControls && diff.Content != null &&
+                   review.HasExpectedControls && review.Content != null &&
+                   conflicts.HasExpectedControls && conflicts.Content != null;
         }
 
                 private UIElement BuildAiCouncilPage()
@@ -375,75 +382,15 @@ namespace HOrchestra.Studio
 
         private UIElement BuildDiffPage()
         {
-            var page = Page();
-            if (_currentProject == null)
-            {
-                page.Children.Add(InfoCard("Diff / Approval", "Выберите проект."));
-                return page;
-            }
-
-            var rows = _host.Patches.ForProject(_currentProject.Id).Select(p => new PatchHistoryItem(p)).ToList();
-            var grid = CreateGrid(rows, 230);
-            var diff = new TextBox
-            {
-                IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.NoWrap,
-                FontFamily = new FontFamily("Consolas"), VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, Height = 300, Margin = new Thickness(3)
-            };
-            var status = TextBoxBlock("Выберите patch для просмотра.");
-            grid.SelectionChanged += (s, e) =>
-            {
-                var row = grid.SelectedItem as PatchHistoryItem;
-                var patch = row == null ? null : _host.Patches.Get(row.PatchId);
-                if (patch == null) { diff.Clear(); return; }
-                diff.Text = _host.Patches.UnifiedDiff(patch);
-                status.Text = "Patch: " + patch.Id + "\nСтатус: " + patch.Status + "\nРиск: " + patch.Risk +
-                              "\nАвтор: " + (patch.AuthorProvider ?? patch.AgentId ?? "—") +
-                              "\nSHA-256: " + patch.ContentHash +
-                              "\nФайлы: " + string.Join(", ", patch.Files.Select(f => f.Action + " " + f.Target));
-            };
-
-            page.Children.Add(InfoCard("Patch Review",
-                "Выберите предложение и изучите полный unified diff. Для PROPOSED patch доступно модальное утверждение или отклонение; применение выполняется PatchManager с повторной проверкой хешей, workspace boundary, hooks и checkpoint."));
-            page.Children.Add(grid);
-            page.Children.Add(status);
-            page.Children.Add(SectionHeader("Unified diff"));
-            page.Children.Add(diff);
-            page.Children.Add(ActionButton("Рассмотреть, утвердить и применить / отклонить", async (s, e) =>
-            {
-                var row = grid.SelectedItem as PatchHistoryItem;
-                var patch = row == null ? null : _host.Patches.Get(row.PatchId);
-                if (patch == null) { status.Text = "Сначала выберите patch."; return; }
-                if (patch.Status != "PROPOSED") { status.Text = "Решение доступно только для PROPOSED. Текущий статус: " + patch.Status; return; }
-
-                var ctx = _host.NewOperation(_currentProject, AutonomyMode.Supervised).ForTask(patch.TaskId);
-                _host.Projects.StartOperation(ctx, "patch-review");
-                try
-                {
-                    var approver = new WpfPatchApprover(_host, this);
-                    bool approved = await approver.ApproveAsync(ctx, patch, "Ручная проверка из Diff / Approval", new List<ReviewPass>());
-                    if (approved)
-                    {
-                        await _host.Patches.ApplyAsync(ctx, patch, _currentProject.Policy);
-                        status.Text = "Patch применён: " + patch.Id + ". Checkpoint: " + (patch.CheckpointId ?? "—");
-                    }
-                    else status.Text = "Patch отклонён: " + patch.Id + ". Файлы не изменялись.";
-                    _host.Projects.FinishOperation(ctx, patch.Status, status.Text);
-                }
-                catch (Exception ex)
-                {
-                    _host.Projects.FinishOperation(ctx, "FAILED", ex.Message);
-                    status.Text = "FAIL: " + ex.Message;
-                    MessageBox.Show(this, ex.Message, "Patch не применён", MessageBoxButton.OK, MessageBoxImage.Error);
-                }
-                grid.ItemsSource = _host.Patches.ForProject(_currentProject.Id).Select(p => new PatchHistoryItem(p)).ToList();
-                diff.Text = _host.Patches.UnifiedDiff(_host.Patches.Get(patch.Id));
-                RefreshLogs();
-            }));
-            return page;
+            return new DiffApprovalWorkbench(_host, _currentProject);
         }
 
-                private UIElement BuildTerminalPage()
+        private UIElement BuildCodeReviewPage()
+        {
+            return new CodeReviewWorkbench(_host, _currentProject);
+        }
+
+        private UIElement BuildTerminalPage()
         {
             var page = Page();
             if (_currentProject == null)
