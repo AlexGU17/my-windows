@@ -37,8 +37,39 @@ jobs:
         run: |
           $p = Start-Process app/out/Release/HOrchestra.CodeStudio.exe -ArgumentList '--selftest', "$PWD/app/out/screens" -PassThru
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'Интерфейс не завершил самопроверку за 3 минуты' }
-          Get-Content app/out/screens/selftest.txt -Encoding UTF8 -ErrorAction SilentlyContinue
+          if (-not (Test-Path app/out/screens/selftest.txt)) { throw 'Нет отчёта UI self-test' }
+          $report = Get-Content app/out/screens/selftest.txt -Encoding UTF8 -Raw
+          Write-Output $report
           if ($p.ExitCode -ne 0) { throw "Самопроверка интерфейса: код $($p.ExitCode)" }
+          if ($report -notmatch '(?m)^PASS main window layout and screenshot
+      - name: Установщик
+        if: hashFiles('app/installer/setup.iss') != ''
+        run: ./app/installer/package.ps1 -Commit $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID
+
+      - name: Установка, запуск, обновление и удаление
+        if: hashFiles('app/installer/setup.iss') != ''
+        run: ./app/installer/test-install.ps1
+
+      - name: Отчёты
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/out/report
+            app/out/screens
+          if-no-files-found: ignore
+
+      - name: Установочный комплект
+        if: hashFiles('app/installer/setup.iss') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: H-Orchestra-Code-Studio
+          path: app/out/package
+          if-no-files-found: ignore
+) { throw 'Отчёт не подтвердил рендер главного окна' }
+          if (-not (Test-Path app/out/screens/main-window.png)) { throw 'Нет PNG-снимка главного окна' }
+          if ((Get-Item app/out/screens/main-window.png).Length -lt 4096) { throw 'PNG-снимок подозрительно мал или пуст' }
 
       - name: Установщик
         if: hashFiles('app/installer/setup.iss') != ''
