@@ -399,7 +399,7 @@ namespace HOrchestra.Studio
                 AppendTerminal(output, Environment.NewLine + "State: " + result.State +
                     " · Exit: " + (result.ExitCode.HasValue ? result.ExitCode.Value.ToString() : "n/a") +
                     " · Duration: " + result.DurationMs + " ms" + Environment.NewLine);
-                _host.Projects.FinishOperation(ctx, result.State, result.OutputTail);
+                _host.Projects.FinishOperation(ctx, result.State, result.Output);
                 OutputDock.AppendText("Terminal " + result.State + ": " + command + Environment.NewLine);
                 RefreshLogs();
             }
