@@ -83,6 +83,10 @@ namespace HOrchestra.Hods
             return r;
         }
 
+        public List<ReviewPass> Passes(string patchId) =>
+            _db.Query("SELECT patch_id,patch_hash,reviewer,aspect,state FROM reviews WHERE patch_id=? ORDER BY created_at", patchId)
+                .Select(r => new ReviewPass { PatchId = r.Str("patch_id"), PatchHash = r.Str("patch_hash"), Reviewer = r.Str("reviewer"), Aspect = r.Str("aspect"), State = r.Str("state") }).ToList();
+
         public List<Finding> Findings(string patchId) => _db.Query("SELECT * FROM review_findings WHERE patch_id=? ORDER BY created_at", patchId).Select(Read).ToList();
         public List<Finding> ForProject(string projectId) => _db.Query("SELECT f.* FROM review_findings f JOIN patches p ON p.patch_id=f.patch_id WHERE p.project_id=? ORDER BY f.created_at DESC LIMIT 500", projectId).Select(Read).ToList();
         private static Finding Read(JObj r)

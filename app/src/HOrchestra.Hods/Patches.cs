@@ -192,6 +192,30 @@ namespace HOrchestra.Hods
             return sb.ToString();
         }
 
+        /// <summary>Diff ровно тех файлов и hunks, которые пользователь оставил для применения.</summary>
+        public string SelectedUnifiedDiff(Patch p)
+        {
+            var sb = new StringBuilder();
+            foreach (var f in p.Files.Where(HasAcceptedChanges))
+            {
+                if (f.Action == "rename") { sb.Append("rename from ").Append(f.Path).Append("\nrename to ").Append(f.NewPath).Append("\n"); continue; }
+                if (f.Binary) { sb.Append("Двоичный файл ").Append(f.Path).Append(" (").Append(f.Action).Append(")\n"); continue; }
+                var selected = Hunks(f).Where(h => h.Accepted).ToList();
+                if (selected.Count > 0)
+                    sb.Append(Diff.Unified(f.Action == "create" ? null : f.Path, f.Action == "delete" ? null : f.Path, selected));
+                else if (f.Action == "delete")
+                    sb.Append("delete file ").Append(f.Path).Append("\n");
+            }
+            return sb.ToString();
+        }
+
+        private bool HasAcceptedChanges(FileChange f)
+        {
+            if (f == null || !f.Accepted) return false;
+            if (f.Action == "delete" || f.Action == "rename" || f.Binary) return true;
+            return Hunks(f).Any(h => h.Accepted && h.Lines.Any(l => l.Kind == '+' || l.Kind == '-'));
+        }
+
         /// <summary>Содержимое с учётом отклонённых фрагментов.</summary>
         private byte[] Result(FileChange f)
         {
@@ -214,7 +238,7 @@ namespace HOrchestra.Hods
         public void Approve(OperationContext c, Patch p, string approver)
         {
             if (p.Status != "PROPOSED") throw new InvalidOperationException("Patch в состоянии " + p.Status + " нельзя утвердить");
-            if (!p.Files.Any(f => f.Accepted)) throw new InvalidOperationException("Отклонены все файлы patch");
+            if (!p.Files.Any(HasAcceptedChanges)) throw new InvalidOperationException("Не выбрано ни одного изменения для применения");
             p.ApprovedHash = p.ContentHash; p.Status = "APPROVED"; Save(p);
             _perm.Record(c, Ids.New("apr"), "ApplyPatch", p.Id, p.Risk, true);
             _log.Audit("patch.approved", c, new JObj { ["patch_id"] = p.Id, ["approver"] = approver, ["content_hash"] = p.ApprovedHash });
@@ -246,7 +270,8 @@ namespace HOrchestra.Hods
             await gate.WaitAsync(c.Token).ConfigureAwait(false);
             try
             {
-                var files = p.Files.Where(f => f.Accepted).ToList();
+                var files = p.Files.Where(HasAcceptedChanges).ToList();
+                if (files.Count == 0) throw new InvalidOperationException("После выбора hunks не осталось изменений для применения");
                 foreach (var f in files)
                 {
                     var full = guard.ResolveForWrite(f.Path, c.WriteScope); if (f.NewPath != null) guard.ResolveForWrite(f.NewPath, c.WriteScope);
@@ -309,11 +334,11 @@ namespace HOrchestra.Hods
         public Patch Integrate(OperationContext c, IReadOnlyList<Patch> patches, out List<PatchConflict> conflicts)
         {
             conflicts = new List<PatchConflict>();
-            var touched = patches.SelectMany(p => p.Files.Where(f => f.Accepted).SelectMany(f => new[] { f.Path, f.NewPath }.Where(x => x != null).Select(path => new { path, p, f })))
+            var touched = patches.SelectMany(p => p.Files.Where(HasAcceptedChanges).SelectMany(f => new[] { f.Path, f.NewPath }.Where(x => x != null).Select(path => new { path, p, f })))
                 .GroupBy(x => x.path, StringComparer.OrdinalIgnoreCase);
             foreach (var g in touched.Where(x => x.Select(y => y.p.Id).Distinct().Count() > 1))
             {
-                if (g.All(x => x.f.Action == g.First().f.Action && x.f.NewHash == g.First().f.NewHash && x.f.BaseHash == g.First().f.BaseHash)) continue; // одинаковый результат
+                if (g.All(x => Json.Write(x.f.ToJson()) == Json.Write(g.First().f.ToJson()))) continue; // полностью совпадают файл и выбранные hunks
                 conflicts.Add(new PatchConflict { Path = g.Key, PatchIds = g.Select(x => x.p.Id).Distinct().ToList(), Diffs = g.Select(x => (x.p.AuthorProvider ?? x.p.AgentId) + ":\n" + Diff.Unified(x.f.Path, x.f.Path, Hunks(x.f))).ToList() });
             }
             if (conflicts.Count > 0)
@@ -325,7 +350,7 @@ namespace HOrchestra.Hods
             {
                 Id = Ids.New("patch"), ProjectId = c.ProjectId, TaskId = c.TaskId, OperationId = c.OperationId, AuthorProvider = string.Join(",", patches.Select(p => p.AuthorProvider).Where(x => x != null).Distinct()),
                 Rationale = string.Join("\n", patches.Select(p => "• " + p.Rationale)), CreatedAt = Time.Now(), Sources = patches.Select(p => p.Id).ToList(), Requirements = patches.SelectMany(p => p.Requirements).Distinct().ToList(),
-                Files = patches.SelectMany(p => p.Files.Where(f => f.Accepted)).GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase).Select(g => FileChange.From(Json.ParseObj(Json.Write(g.First().ToJson())))).ToList()
+                Files = patches.SelectMany(p => p.Files.Where(HasAcceptedChanges)).GroupBy(f => f.Path, StringComparer.OrdinalIgnoreCase).Select(g => FileChange.From(Json.ParseObj(Json.Write(g.First().ToJson())))).ToList()
             };
             Assess(m); foreach (var r in patches.SelectMany(p => p.RiskReasons)) if (!m.RiskReasons.Contains(r)) { m.RiskReasons.Add(r); m.Risk = "HIGH"; }
             Save(m, true);
