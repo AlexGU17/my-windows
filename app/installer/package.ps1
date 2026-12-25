@@ -103,7 +103,7 @@ $arguments = @(
     ('/DSourceDir="' + $publishDir + '"'),
     ('/DDotNetInstaller="' + $runtimePath + '"'),
     ('/DOutputDir="' + $packageDir + '"'),
-    ('/DAppVersion="' + $AppVersion + '"')
+    ('/DAppVersion=' + $AppVersion)
 )
 if (-not $Commit) { $Commit = "unknown" }
 if (-not $RunId) { $RunId = "manual" }
