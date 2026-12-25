@@ -17,8 +17,8 @@ namespace HOrchestra.Tests
             {
                 var c = e.Ctx();
                 var p = e.Propose(c, "deepseek",
-                    Env.Edit("many.txt", "line-2", "LINE-2"),
-                    Env.Edit("many.txt", "line-48", "LINE-48"));
+                    Env.Edit("many.txt", "line-2\n", "LINE-2\n"),
+                    Env.Edit("many.txt", "line-48\n", "LINE-48\n"));
                 var f = p.Files.Single();
                 var hunks = e.Host.Patches.Hunks(f);
                 Check.Eq(2, hunks.Count, "независимые hunks");
@@ -29,9 +29,9 @@ namespace HOrchestra.Tests
                 Check.True(p.Files.Single().RejectedHunks.Contains(0), "отклонённый hunk сохранён");
                 e.Host.Patches.Approve(c, p, "tester");
                 await e.Host.Patches.ApplyAsync(c, p);
-                var result = e.Read("many.txt");
-                Check.True(result.Contains("line-2") && !result.Contains("LINE-2"), "первый hunk не изменён");
-                Check.True(result.Contains("LINE-48") && !result.Contains("line-48"), "второй hunk применён");
+                var resultLines = e.Read("many.txt").Split(new[] { '\\n' }, StringSplitOptions.None);
+                Check.True(resultLines.Contains("line-2") && !resultLines.Contains("LINE-2"), "первый hunk не изменён");
+                Check.True(resultLines.Contains("LINE-48") && !resultLines.Contains("line-48"), "второй hunk применён");
             }
         }
 
