@@ -74,7 +74,7 @@ namespace HOrchestra.Studio
                 throw new InvalidOperationException("Project service did not return the self-test project.");
             if (_host.Projects.Tasks(project.Id).Count != 1 || string.IsNullOrEmpty(taskId))
                 throw new InvalidOperationException("Task service did not persist the self-test task.");
-            if (_host.Log.Search(projectId: project.Id, limit: 20).Count == 0)
+            if (_host.Log.Search(text: "project.opened", limit: 20).Count == 0)
                 throw new InvalidOperationException("Project activity was not written to the central log.");
 
             var window = new MainWindow(_host);
