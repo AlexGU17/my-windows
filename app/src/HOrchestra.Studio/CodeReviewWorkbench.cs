@@ -146,8 +146,9 @@ namespace HOrchestra.Studio
             {
                 var passes = await _host.Reviews.ReviewAsync(ctx, _project, patch,
                     string.Join(Environment.NewLine, patch.Requirements) + Environment.NewLine + patch.Rationale);
-                _host.Projects.FinishOperation(ctx, "COMPLETED", "Review passes: " + passes.Count);
-                _status.Text = "Проходов сохранено: " + passes.Count + ". NOT TESTED/FAILED остаются видимыми.";
+                var degraded = passes.Any(x => x.State != "COMPLETED");
+                _host.Projects.FinishOperation(ctx, degraded ? "PARTIAL" : "COMPLETED", "Review passes: " + passes.Count);
+                _status.Text = "Проходов сохранено: " + passes.Count + ". Статус: " + (degraded ? "PARTIAL" : "COMPLETED") + ". NOT TESTED/FAILED остаются видимыми.";
             }
             catch (Exception ex)
             {

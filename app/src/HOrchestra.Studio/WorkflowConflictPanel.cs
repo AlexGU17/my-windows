@@ -48,6 +48,7 @@ namespace HOrchestra.Studio
                 "Выберите конфликтующий файл и одну из версий агента. Текст можно вручную объединить в редакторе. Будет создан новый patch, привязанный к актуальному базовому хешу, проведён review, после чего потребуется явное подтверждение. Автоматического resume остановленного workflow нет."));
             _conflicts.Height = 90;
             _conflicts.Margin = new Thickness(3);
+            _conflicts.DisplayMemberPath = "Display";
             _conflicts.SelectionChanged += (s, e) => LoadConflict();
             root.Children.Add(new TextBlock { Text = "Конфликтующий путь", Margin = new Thickness(4) });
             root.Children.Add(_conflicts);
@@ -107,10 +108,17 @@ namespace HOrchestra.Studio
             }
 
             Visibility = Visibility.Visible;
-            var rows = conflicts.Select(c => new PatchConflictView(c)).ToList();
+            RefreshConflictChoices();
+            _status.Text = "Конфликтов: " + conflicts.Count + ". Изменения проекта не были автоматически объединены.";
+        }
+
+        private void RefreshConflictChoices(string selectedPath = null)
+        {
+            if (_report == null) return;
+            var rows = _report.Conflicts.Select(c => new PatchConflictView(c,
+                _resolved.TryGetValue(c.Path, out var resolution) ? resolution : null)).ToList();
             _conflicts.ItemsSource = rows;
-            _conflicts.SelectedIndex = 0;
-            _status.Text = "Конфликтов: " + rows.Count + ". Изменения проекта не были автоматически объединены.";
+            _conflicts.SelectedItem = rows.FirstOrDefault(x => x.Path == selectedPath) ?? rows.FirstOrDefault();
         }
 
         private void LoadConflict()
@@ -174,6 +182,9 @@ namespace HOrchestra.Studio
             if (_project == null || _selectedConflict == null || _selectedSource == null) return;
             var source = _selectedSource;
             var change = source.Change;
+            OperationContext operationContext = null;
+            bool operationStarted = false;
+            bool operationFinished = false;
             try
             {
                 var guard = new WorkspaceGuard(_project.Path);
@@ -200,7 +211,9 @@ namespace HOrchestra.Studio
 
                 var taskId = _report?.Plan?.TaskId ?? source.Patch.TaskId;
                 var ctx = _host.NewOperation(_project, AutonomyMode.Supervised).ForTask(taskId);
+                operationContext = ctx;
                 _host.Projects.StartOperation(ctx, "conflict-resolution");
+                operationStarted = true;
                 _resolve.IsEnabled = false;
                 try
                 {
@@ -218,12 +231,15 @@ namespace HOrchestra.Studio
                         await _host.Patches.ApplyAsync(ctx, resolution, _project.Policy);
                         _resolved[_selectedConflict.Path] = resolution.Id;
                         _host.Projects.FinishOperation(ctx, "APPLIED", "Conflict " + _selectedConflict.Path + " resolved by " + resolution.Id);
+                        operationFinished = true;
+                        RefreshConflictChoices(_selectedConflict.Path);
                         _status.Text = "Конфликт разрешён. Применён новый patch " + resolution.Id +
                                        "\nИсходные patch сохранены без изменения. Остановленный workflow автоматически не продолжается.";
                     }
                     else
                     {
                         _host.Projects.FinishOperation(ctx, "REJECTED", "Conflict resolution rejected: " + _selectedConflict.Path);
+                        operationFinished = true;
                         _status.Text = "Resolution patch отклонён. Исходный файл не изменён.";
                     }
                 }
@@ -239,6 +255,10 @@ namespace HOrchestra.Studio
             }
             catch (Exception ex)
             {
+                if (operationStarted && !operationFinished && operationContext != null)
+                {
+                    try { _host.Projects.FinishOperation(operationContext, "FAILED", ex.Message); } catch (Exception) { }
+                }
                 ShowError("Разрешение конфликта", ex);
                 _status.Text = "FAIL: " + ex.Message;
                 _resolve.IsEnabled = true;
@@ -275,13 +295,16 @@ namespace HOrchestra.Studio
         public string Path { get; }
         public string Candidates { get; }
         public string PatchIds { get; }
+        public string Resolution { get; }
+        public string Display => Path + " · вариантов: " + Candidates + (Resolution == null ? " · OPEN" : " · RESOLVED: " + Resolution);
         internal List<string> Ids { get; }
-        public PatchConflictView(PatchConflict conflict)
+        public PatchConflictView(PatchConflict conflict, string resolution = null)
         {
             Path = conflict.Path;
             Ids = conflict.PatchIds.ToList();
             Candidates = Ids.Count.ToString();
             PatchIds = string.Join(", ", Ids);
+            Resolution = resolution;
         }
     }
 
