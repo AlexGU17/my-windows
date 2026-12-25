@@ -81,7 +81,7 @@ namespace HOrchestra.Studio
             MainWindow = window;
             window.Show();
             if (!window.WorkflowWorkbenchSelfTest())
-                throw new InvalidOperationException("Tasks/Plan workflow workbench controls were not initialized.");
+                throw new InvalidOperationException("One or more development workbenches (Tasks/Plan, Diff/Approval, Code Review, Conflict) were not initialized.");
 
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {

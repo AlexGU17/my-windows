@@ -16,9 +16,10 @@ namespace HOrchestra.Tests
             using (var e = new Env(false, "many.txt", source))
             {
                 var c = e.Ctx();
-                var p = e.Propose(c, "deepseek",
-                    Env.Edit("many.txt", "line-2\n", "LINE-2\n"),
-                    Env.Edit("many.txt", "line-48\n", "LINE-48\n"));
+                var edit = new EditRequest { Path = "many.txt", Action = "update" };
+                edit.Edits.Add(new KeyValuePair<string, string>("line-2\n", "LINE-2\n"));
+                edit.Edits.Add(new KeyValuePair<string, string>("line-48\n", "LINE-48\n"));
+                var p = e.Propose(c, "deepseek", edit);
                 var f = p.Files.Single();
                 var hunks = e.Host.Patches.Hunks(f);
                 Check.Eq(2, hunks.Count, "независимые hunks");

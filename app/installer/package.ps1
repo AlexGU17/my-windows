@@ -1,0 +1,149 @@
+param(
+    [string]$Commit = $env:GITHUB_SHA,
+    [string]$RunId = $env:GITHUB_RUN_ID,
+    [string]$AppVersion = "0.1.0"
+)
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+
+$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$appRoot = Join-Path $repoRoot "app"
+$outRoot = Join-Path $appRoot "out"
+$publishDir = Join-Path $outRoot "publish"
+$prereqDir = Join-Path $outRoot "prereq"
+$packageDir = Join-Path $outRoot "package"
+$setupScript = Join-Path $PSScriptRoot "setup.iss"
+$runtimeName = "ndp481.exe"
+$runtimePath = Join-Path $prereqDir $runtimeName
+$runtimeUri = "https://go.microsoft.com/fwlink/?linkid=2203305"
+
+function Write-Info([string]$Message) {
+    Write-Host "[CodeStudio package] $Message"
+}
+
+function Find-InnoCompiler {
+    $pf86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $candidates = @(
+        (Join-Path $pf86 "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    if ($candidates.Count -gt 0) { return $candidates[0] }
+
+    if (Get-Command choco -ErrorAction SilentlyContinue) {
+        Write-Info "Inno Setup 6 not found; installing the build tool with Chocolatey."
+        & choco install innosetup --yes --no-progress
+        if ($LASTEXITCODE -ne 0) { throw "Chocolatey could not install Inno Setup (exit $LASTEXITCODE)." }
+    }
+
+    $pf86 = [Environment]::GetEnvironmentVariable("ProgramFiles(x86)")
+    $candidates = @(
+        (Join-Path $pf86 "Inno Setup 6\ISCC.exe"),
+        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    if ($candidates.Count -eq 0) { throw "Inno Setup 6 compiler (ISCC.exe) was not found." }
+    return $candidates[0]
+}
+
+foreach ($dir in @($outRoot, $publishDir, $prereqDir, $packageDir)) {
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+}
+
+Write-Info "Publishing WPF application."
+if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force }
+New-Item -ItemType Directory -Path $publishDir -Force | Out-Null
+$studioProject = Join-Path $appRoot "src\HOrchestra.Studio\HOrchestra.Studio.csproj"
+& dotnet publish $studioProject -c Release -o $publishDir --no-restore
+if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed (exit $LASTEXITCODE)." }
+
+# The agent runner is a project reference, but explicitly copy outputs if SDK publish omitted them.
+$releaseDir = Join-Path $outRoot "Release"
+foreach ($name in @("HOrchestra.Agent.exe", "HOrchestra.Core.dll", "HOrchestra.Hods.dll")) {
+    $target = Join-Path $publishDir $name
+    if (-not (Test-Path $target)) {
+        $source = Join-Path $releaseDir $name
+        if (Test-Path $source) { Copy-Item $source $target -Force }
+    }
+}
+
+$required = @(
+    "HOrchestra.CodeStudio.exe",
+    "HOrchestra.Agent.exe",
+    "HOrchestra.Core.dll",
+    "HOrchestra.Hods.dll"
+)
+foreach ($name in $required) {
+    if (-not (Test-Path (Join-Path $publishDir $name))) {
+        throw "Published application is incomplete; missing $name."
+    }
+}
+
+Write-Info "Downloading the official .NET Framework 4.8.1 offline installer."
+if (Test-Path $runtimePath) { Remove-Item $runtimePath -Force }
+Invoke-WebRequest -Uri $runtimeUri -OutFile $runtimePath -UseBasicParsing
+if (-not (Test-Path $runtimePath) -or (Get-Item $runtimePath).Length -lt 20MB) {
+    throw "Downloaded .NET Framework offline installer is missing or unexpectedly small."
+}
+$signature = Get-AuthenticodeSignature -FilePath $runtimePath
+if ($signature.Status -ne "Valid") {
+    throw "The .NET Framework prerequisite signature is not valid: $($signature.Status)."
+}
+if ($signature.SignerCertificate.Subject -notmatch "Microsoft Corporation") {
+    throw "The .NET Framework prerequisite signer is not Microsoft Corporation: $($signature.SignerCertificate.Subject)."
+}
+
+$compiler = Find-InnoCompiler
+Write-Info "Compiling installer with $compiler."
+if (Test-Path $packageDir) {
+    Get-ChildItem $packageDir -Force | Remove-Item -Recurse -Force
+}
+$arguments = @(
+    ('/DSourceDir="' + $publishDir + '"'),
+    ('/DDotNetInstaller="' + $runtimePath + '"'),
+    ('/DOutputDir="' + $packageDir + '"'),
+    ('/DAppVersion="' + $AppVersion + '"')
+)
+if (-not $Commit) { $Commit = "unknown" }
+if (-not $RunId) { $RunId = "manual" }
+Push-Location $repoRoot
+try {
+    & $compiler @arguments $setupScript
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed (exit $LASTEXITCODE)." }
+}
+finally { Pop-Location }
+
+$installer = Get-ChildItem $packageDir -Filter "H-Orchestra-Code-Studio-*-x64.exe" -File | Select-Object -First 1
+if (-not $installer) { throw "Inno Setup did not produce an installer in $packageDir." }
+
+$manifest = [ordered]@{
+    product = "H-Orchestra Code Studio"
+    app_version = $AppVersion
+    architecture = "x64"
+    target_os = "Windows 10 20H2+ / Windows 11 x64"
+    commit = $Commit
+    run_id = $RunId
+    created_utc = [DateTime]::UtcNow.ToString("o")
+    installer = [ordered]@{
+        filename = $installer.Name
+        sha256 = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        bytes = $installer.Length
+        authenticode = "unsigned; no product signing certificate supplied"
+    }
+    prerequisite = [ordered]@{
+        name = ".NET Framework 4.8.1 offline installer"
+        filename = $runtimeName
+        sha256 = (Get-FileHash $runtimePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        signer = $signature.SignerCertificate.Subject
+        signature_status = $signature.Status.ToString()
+    }
+    published_files = @(Get-ChildItem $publishDir -File -Recurse | ForEach-Object {
+        [ordered]@{
+            path = $_.FullName.Substring($publishDir.Length).TrimStart('\')
+            sha256 = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    })
+}
+$manifestPath = Join-Path $packageDir "manifest.json"
+$manifest | ConvertTo-Json -Depth 8 | Set-Content -Path $manifestPath -Encoding UTF8
+Write-Info "Package complete: $($installer.FullName)"
+Write-Info "SHA-256: $($manifest.installer.sha256)"
