@@ -52,6 +52,41 @@ namespace HOrchestra.Tests
             }
         }
 
+        [Case("E2E-12,DIFF-02", "Конфликтующие варианты разрешаются отдельным patch от текущей базы после независимого ревью и approval")]
+        public static async Task ManualConflictResolution()
+        {
+            using (var e = new Env(false, "src.cs", "public class Calc { public int Add(int a, int b) { return a + b; } }\n"))
+            {
+                e.Consent();
+                var taskId = e.Host.Projects.CreateTask(e.P.Id, "Разрешить конфликт", "Выбрать итоговую реализацию Calc.Add.");
+                var ctx = e.Ctx().ForTask(taskId);
+                var left = e.Propose(ctx, "deepseek", Env.Edit("src.cs", "return a + b;", "return a - b;"));
+                var right = e.Propose(ctx, "qwen", Env.Edit("src.cs", "return a + b;", "return a * b;"));
+                var combined = e.Host.Patches.Integrate(ctx, new[] { left, right }, out var conflicts);
+                Check.True(combined == null && conflicts.Count == 1 && conflicts[0].Path == "src.cs", "integration stops on conflict");
+                Check.True(e.Read("src.cs").Contains("return a + b;"), "source file untouched before resolution");
+
+                e.Llm.Handler = c => Env.NoFindings;
+                var resolution = await e.Host.Patches.ProposeAsync(ctx, new[]
+                {
+                    new EditRequest
+                    {
+                        Path = "src.cs", Action = "update",
+                        Content = "public class Calc { public int Add(int a, int b) { return a + b + 1; } }\n"
+                    }
+                }, "user:test", "Ручное объединение двух вариантов",
+                    new[] { "conflict-resolution:src.cs", "sources:" + left.Id + "," + right.Id });
+                var passes = await e.Host.Reviews.ReviewAsync(ctx, e.P, resolution, "Ручное разрешение конфликта src.cs");
+                Check.True(passes.Count > 0 && passes.All(p => p.State == "COMPLETED"), "independent review completes");
+                e.Host.Patches.Approve(ctx, resolution, "tester");
+                await e.Host.Patches.ApplyAsync(ctx, resolution, e.P.Policy);
+                Check.True(e.Read("src.cs").Contains("return a + b + 1;"), "manual resolution applied");
+                Check.Eq("PROPOSED", e.Host.Patches.Get(left.Id).Status, "left candidate preserved");
+                Check.Eq("PROPOSED", e.Host.Patches.Get(right.Id).Status, "right candidate preserved");
+                Check.True(e.Host.Patches.Get(resolution.Id).Requirements.Contains("conflict-resolution:src.cs"), "resolution linked to conflict path");
+            }
+        }
+
         [Case("REVIEW-01", "История проходов ревью хранит успешные и NOT TESTED результаты без findings")]
         public static async Task ReviewPassHistory()
         {

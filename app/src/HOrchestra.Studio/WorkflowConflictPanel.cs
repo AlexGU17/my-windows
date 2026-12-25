@@ -96,6 +96,16 @@ namespace HOrchestra.Studio
             _report = report;
             _resolved.Clear();
             var conflicts = report?.Conflicts ?? new List<PatchConflict>();
+            if (_project != null && conflicts.Count > 0)
+            {
+                var applied = _host.Patches.ForProject(_project.Id);
+                foreach (var item in conflicts)
+                {
+                    var requirement = "conflict-resolution:" + item.Path;
+                    var resolution = applied.FirstOrDefault(p => p.Status == "APPLIED" && p.Requirements.Contains(requirement));
+                    if (resolution != null) _resolved[item.Path] = resolution.Id;
+                }
+            }
             if (conflicts.Count == 0)
             {
                 Visibility = Visibility.Collapsed;
@@ -147,6 +157,13 @@ namespace HOrchestra.Studio
                 _status.Text = "Исходные patch не найдены. Повторите открытие проекта или проверьте журнал.";
             }
             else LoadSource();
+
+            if (_selectedConflict != null && _resolved.TryGetValue(_selectedConflict.Path, out var resolutionId))
+            {
+                _resolve.IsEnabled = false;
+                _status.Text = "Конфликт уже разрешён patch " + resolutionId +
+                               ". Запись подтверждена в истории проекта; повторное применение отключено.";
+            }
         }
 
         private void LoadSource()

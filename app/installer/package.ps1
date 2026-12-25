@@ -28,11 +28,12 @@ function Find-InnoCompiler {
         (Join-Path $pf86 "Inno Setup 6\ISCC.exe"),
         (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
     ) | Where-Object { $_ -and (Test-Path $_) }
-    if ($candidates.Count -gt 0) { return $candidates[0] }
+    $compilerPath = $candidates | Select-Object -First 1
+    if ($compilerPath) { return [string]$compilerPath }
 
     if (Get-Command choco -ErrorAction SilentlyContinue) {
         Write-Info "Inno Setup 6 not found; installing the build tool with Chocolatey."
-        & choco install innosetup --yes --no-progress
+        & choco install innosetup --yes --no-progress | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Chocolatey could not install Inno Setup (exit $LASTEXITCODE)." }
     }
 
@@ -41,8 +42,9 @@ function Find-InnoCompiler {
         (Join-Path $pf86 "Inno Setup 6\ISCC.exe"),
         (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
     ) | Where-Object { $_ -and (Test-Path $_) }
-    if ($candidates.Count -eq 0) { throw "Inno Setup 6 compiler (ISCC.exe) was not found." }
-    return $candidates[0]
+    $compilerPath = $candidates | Select-Object -First 1
+    if (-not $compilerPath) { throw "Inno Setup 6 compiler (ISCC.exe) was not found." }
+    return [string]$compilerPath
 }
 
 foreach ($dir in @($outRoot, $publishDir, $prereqDir, $packageDir)) {
