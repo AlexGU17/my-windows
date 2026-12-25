@@ -17,6 +17,12 @@ namespace HOrchestra.Studio
         private readonly StudioHost _host;
         private Project _currentProject;
         private bool _refreshingProjects;
+        private GridLength _leftColumnWidth = new GridLength(260);
+        private GridLength _rightColumnWidth = new GridLength(330);
+        private GridLength _bottomRowHeight = new GridLength(220);
+        private bool _leftPaneCollapsed;
+        private bool _rightPaneCollapsed;
+        private bool _bottomPaneCollapsed;
 
         private static readonly string[] Screens =
         {
@@ -669,6 +675,54 @@ namespace HOrchestra.Studio
             _host.Projects.Archive(_currentProject.Id);
             _currentProject = null;
             RefreshAll();
+        }
+
+        private void ToggleLeftPane_Click(object sender, RoutedEventArgs e)
+        {
+            if (_leftPaneCollapsed)
+            {
+                LeftColumn.Width = _leftColumnWidth.Value > 0 ? _leftColumnWidth : new GridLength(260);
+                LeftSplitter.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _leftColumnWidth = LeftColumn.Width;
+                LeftColumn.Width = new GridLength(0);
+                LeftSplitter.Visibility = Visibility.Collapsed;
+            }
+            _leftPaneCollapsed = !_leftPaneCollapsed;
+        }
+
+        private void ToggleRightPane_Click(object sender, RoutedEventArgs e)
+        {
+            if (_rightPaneCollapsed)
+            {
+                RightColumn.Width = _rightColumnWidth.Value > 0 ? _rightColumnWidth : new GridLength(330);
+                RightSplitter.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _rightColumnWidth = RightColumn.Width;
+                RightColumn.Width = new GridLength(0);
+                RightSplitter.Visibility = Visibility.Collapsed;
+            }
+            _rightPaneCollapsed = !_rightPaneCollapsed;
+        }
+
+        private void ToggleBottomPane_Click(object sender, RoutedEventArgs e)
+        {
+            if (_bottomPaneCollapsed)
+            {
+                BottomPaneRow.Height = _bottomRowHeight.Value > 0 ? _bottomRowHeight : new GridLength(220);
+                BottomSplitter.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                _bottomRowHeight = BottomPaneRow.Height;
+                BottomPaneRow.Height = new GridLength(0);
+                BottomSplitter.Visibility = Visibility.Collapsed;
+            }
+            _bottomPaneCollapsed = !_bottomPaneCollapsed;
         }
 
         private void Refresh_Click(object sender, RoutedEventArgs e)
