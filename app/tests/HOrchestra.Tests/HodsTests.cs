@@ -158,7 +158,27 @@ namespace HOrchestra.Tests
         {
             using (var e = new Env())
             {
-                var s = Sleep(60); s.TimeoutSeconds = 3; var r = await e.Host.Tools.RunAsync(e.Ctx(), s); Check.Eq("TIMEOUT", r.State); Check.Eq(0, r.Alive); r = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse(Runner.Windows ? "cmd /c \"echo Привет& echo err 1>&2& exit 3\"" : "sh -c \"echo Привет; echo err >&2; exit 3\"")); Check.Eq(3, r.ExitCode ?? -1); Check.True(r.Stdout.Contains("Привет") && !r.Stdout.Contains("err") && r.Stderr.Contains("err"), "потоки: " + r.Stdout + "|" + r.Stderr); Check.True(File.ReadAllText(r.StdoutFile).Contains("Привет"), "артефакт"); Check.Throws<FileNotFoundException>(() => e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("no-such-program-xyz")).GetAwaiter().GetResult(), "нет программы");
+                var s = Sleep(60); s.TimeoutSeconds = 3; var r = await e.Host.Tools.RunAsync(e.Ctx(), s); Check.Eq("TIMEOUT", r.State); Check.Eq(0, r.Alive);
+                var command = Runner.Windows
+                    ? new ToolCommand
+                    {
+                        Executable = "powershell",
+                        Args = new List<string>
+                        {
+                            "-NoProfile", "-NonInteractive", "-Command",
+                            "$utf8 = New-Object System.Text.UTF8Encoding -ArgumentList @($false); [Console]::OutputEncoding = $utf8; [Console]::Error.WriteLine('err'); [Console]::WriteLine('Привет'); exit 3"
+                        }
+                    }
+                    : new ToolCommand
+                    {
+                        Executable = "sh",
+                        Args = new List<string> { "-c", "printf 'Привет\\n'; printf 'err\\n' >&2; exit 3" }
+                    };
+                r = await e.Host.Tools.RunAsync(e.Ctx(), command);
+                Check.Eq(3, r.ExitCode ?? -1);
+                Check.True(r.Stdout.Contains("Привет") && !r.Stdout.Contains("err") && r.Stderr.Contains("err"), "потоки: " + r.Stdout + "|" + r.Stderr);
+                Check.True(File.ReadAllText(r.StdoutFile, new UTF8Encoding(false, true)).Contains("Привет"), "артефакт");
+                Check.Throws<FileNotFoundException>(() => e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("no-such-program-xyz")).GetAwaiter().GetResult(), "нет программы");
             }
         }
 
