@@ -1,3 +1,0 @@
-# GitHub Contents write permission check
-
-Temporary probe file. Safe to delete after verification.
