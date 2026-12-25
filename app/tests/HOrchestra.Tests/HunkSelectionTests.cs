@@ -29,7 +29,7 @@ namespace HOrchestra.Tests
                 Check.True(p.Files.Single().RejectedHunks.Contains(0), "отклонённый hunk сохранён");
                 e.Host.Patches.Approve(c, p, "tester");
                 await e.Host.Patches.ApplyAsync(c, p);
-                var resultLines = e.Read("many.txt").Split(new[] { '\\n' }, StringSplitOptions.None);
+                var resultLines = e.Read("many.txt").Split(new[] { '\n' }, StringSplitOptions.None);
                 Check.True(resultLines.Contains("line-2") && !resultLines.Contains("LINE-2"), "первый hunk не изменён");
                 Check.True(resultLines.Contains("LINE-48") && !resultLines.Contains("line-48"), "второй hunk применён");
             }
