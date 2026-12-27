@@ -57,7 +57,8 @@ namespace HOrchestra.Agent
                 throw new InvalidOperationException("Рабочий каталог процесса находится вне workspace.");
 
             IntPtr appSid = IntPtr.Zero, appFolderPtr = IntPtr.Zero, attributeList = IntPtr.Zero;
-            IntPtr securityCapsPtr = IntPtr.Zero, handleListPtr = IntPtr.Zero, envPtr = IntPtr.Zero;
+            IntPtr securityCapabilitiesPtr = IntPtr.Zero, securityCapsPtr = IntPtr.Zero, handleListPtr = IntPtr.Zero, envPtr = IntPtr.Zero;
+            string stage = "validate workspace and working directory";
             IntPtr stdoutRead = IntPtr.Zero, stdoutWrite = IntPtr.Zero, stderrRead = IntPtr.Zero, stderrWrite = IntPtr.Zero;
             IntPtr stdinRead = IntPtr.Zero, stdinWrite = IntPtr.Zero;
             IntPtr capabilitySid = IntPtr.Zero;
@@ -65,15 +66,21 @@ namespace HOrchestra.Agent
             bool processCreated = false;
             try
             {
+                stage = "create or derive AppContainer profile SID";
                 var profileName = ProfileName(workspace);
                 appSid = GetProfileSid(profileName);
                 var sid = ToSecurityIdentifier(appSid);
+                stage = "resolve AppContainer profile folder";
                 var hr = GetAppContainerFolderPath(sid.Value, out appFolderPtr);
                 if (hr != 0) throw new InvalidOperationException("GetAppContainerFolderPath завершился с HRESULT 0x" + hr.ToString("X8") + ".");
                 var appFolder = Marshal.PtrToStringUni(appFolderPtr);
+                stage = "prepare AppContainer profile folders";
                 PrepareAppContainerFolders(appFolder);
+                stage = "grant minimal workspace traversal";
                 EnsureTraversalAccess(workspace, sid);
+                stage = "apply workspace ACL";
                 GrantWorkspaceAccess(workspace, sid);
+                stage = "apply executable/toolchain ACL";
                 GrantExecutableAccess(Path.GetFullPath(spec.Executable), sid, workspace);
 
                 if (spec.Network)
@@ -82,6 +89,7 @@ namespace HOrchestra.Agent
                         throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось получить SID capability internetClient.");
                 }
 
+                stage = "create redirected standard I/O pipes";
                 var sa = new SECURITY_ATTRIBUTES { Length = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), InheritHandle = true };
                 if (!CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось создать stdout pipe.");
@@ -115,16 +123,18 @@ namespace HOrchestra.Agent
                     caps.Capabilities = securityCapsPtr;
                     caps.CapabilityCount = 1;
                 }
-                var capsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)));
-                try
-                {
-                    Marshal.StructureToPtr(caps, capsPtr, false);
-                    if (!UpdateProcThreadAttribute(attributeList, 0, ProcThreadAttributeSecurityCapabilities,
-                        capsPtr, new UIntPtr((uint)Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))), IntPtr.Zero, IntPtr.Zero))
-                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось назначить AppContainer token.");
-                }
-                finally { Marshal.FreeHGlobal(capsPtr); }
+                // UpdateProcThreadAttribute stores the lpValue pointer, not a private copy.
+                // Keep this unmanaged SECURITY_CAPABILITIES value alive until after
+                // DeleteProcThreadAttributeList in the outer finally block.
+                stage = "allocate SECURITY_CAPABILITIES attribute value";
+                securityCapabilitiesPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)));
+                Marshal.StructureToPtr(caps, securityCapabilitiesPtr, false);
+                stage = "UpdateProcThreadAttribute(SECURITY_CAPABILITIES)";
+                if (!UpdateProcThreadAttribute(attributeList, 0, ProcThreadAttributeSecurityCapabilities,
+                    securityCapabilitiesPtr, new UIntPtr((uint)Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))), IntPtr.Zero, IntPtr.Zero))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось назначить AppContainer token.");
 
+                stage = "allocate and register inherited standard handles";
                 handleListPtr = Marshal.AllocHGlobal(IntPtr.Size * 3);
                 Marshal.WriteIntPtr(handleListPtr, 0, stdinRead);
                 Marshal.WriteIntPtr(handleListPtr, IntPtr.Size, stdoutWrite);
@@ -133,6 +143,7 @@ namespace HOrchestra.Agent
                     handleListPtr, new UIntPtr((uint)(IntPtr.Size * 3)), IntPtr.Zero, IntPtr.Zero))
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось ограничить список наследуемых handles.");
 
+                stage = "build AppContainer process startup information";
                 var startup = new STARTUPINFOEX();
                 startup.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
                 startup.StartupInfo.dwFlags = StartfUseStdHandles;
@@ -141,16 +152,18 @@ namespace HOrchestra.Agent
                 startup.StartupInfo.hStdError = stderrWrite;
                 startup.lpAttributeList = attributeList;
 
+                stage = "build isolated process environment";
                 var environment = BuildEnvironment(spec.Env, appFolder);
                 envPtr = Marshal.StringToHGlobalUni(environment);
                 var commandLine = new StringBuilder(CommandLine.Join(new[] { spec.Executable }.Concat(spec.Args)));
                 if (commandLine.Length > 32766) throw new InvalidOperationException("Командная строка превышает лимит Windows.");
+                stage = "CreateProcessW(AppContainer)";
                 if (!CreateProcessW(spec.Executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                     ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateNoWindow,
                     envPtr, cwd, ref startup, out pi))
                 {
                     var error = Marshal.GetLastWin32Error();
-                    throw new InvalidOperationException("CreateProcessW не смог создать AppContainer процесс (Win32 " + error + "): " + new System.ComponentModel.Win32Exception(error).Message);
+                    throw new InvalidOperationException("Win32 " + error + ": " + new System.ComponentModel.Win32Exception(error).Message);
                 }
                 processCreated = true;
 
@@ -164,14 +177,15 @@ namespace HOrchestra.Agent
                 stderrRead = IntPtr.Zero;
                 return new AppContainerProcess(process, stdout, stderr);
             }
-            catch
+            catch (Exception ex)
             {
                 if (processCreated && pi.hProcess != IntPtr.Zero) { try { TerminateProcess(pi.hProcess, 1); } catch { } }
-                throw;
+                throw new InvalidOperationException("AppContainer stage '" + stage + "' failed: " + ex.Message, ex);
             }
             finally
             {
                 if (attributeList != IntPtr.Zero) { DeleteProcThreadAttributeList(attributeList); Marshal.FreeHGlobal(attributeList); }
+                if (securityCapabilitiesPtr != IntPtr.Zero) Marshal.FreeHGlobal(securityCapabilitiesPtr);
                 if (securityCapsPtr != IntPtr.Zero) Marshal.FreeHGlobal(securityCapsPtr);
                 if (handleListPtr != IntPtr.Zero) Marshal.FreeHGlobal(handleListPtr);
                 if (envPtr != IntPtr.Zero) Marshal.FreeHGlobal(envPtr);
