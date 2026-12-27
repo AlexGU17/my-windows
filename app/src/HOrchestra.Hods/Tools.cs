@@ -127,7 +127,8 @@ namespace HOrchestra.Hods
                 if (h.Blocked) { _perm.Deny(c, kind, cmd.ToString(), h.Reason); throw new DeniedException("Команда остановлена hook «" + h.HookId + "»: " + h.Reason); }
             }
             var before = internalRead ? null : _cps.Snapshot(guard.Root, false);
-            var spec = new ProcessSpec { Executable = exe, Args = cmd.Args, WorkingDirectory = cwd, TimeoutSeconds = cmd.TimeoutSeconds, Env = ProcessEnvironment.Build(cmd.Network || kind == ActionKind.ProcessNetwork || kind == ActionKind.GitPublish, cmd.Env) };
+            var networkAccess = cmd.Network || kind == ActionKind.ProcessNetwork || kind == ActionKind.GitPublish;
+            var spec = new ProcessSpec { Executable = exe, Args = cmd.Args, WorkingDirectory = cwd, SandboxRoot = guard.Root, Network = networkAccess, TimeoutSeconds = cmd.TimeoutSeconds, Env = ProcessEnvironment.Build(networkAccess, cmd.Env) };
             if (!internalRead)
             {
                 _db.Exec("INSERT INTO process_runs(process_run_id,operation_id,task_id,agent_id,executable,args,working_directory,state,created_at) VALUES(?,?,?,?,?,?,?,?,?)", spec.RunId, c.OperationId, c.TaskId, c.AgentId, exe, Sanitizer.Redact(CommandLine.Join(cmd.Args)), cwd, "RUNNING", Time.Now());

@@ -1,0 +1,385 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using HOrchestra.Core;
+
+namespace HOrchestra.Agent
+{
+    /// <summary>
+    /// Launches one tool process in a per-workspace AppContainer. The package SID is granted
+    /// access only to the workspace tree and the toolchain directory needed to execute the
+    /// selected binary. No network capability is added unless the broker explicitly approved
+    /// a network-classified operation. Any setup failure is fail-closed; there is no plain
+    /// Process.Start fallback on Windows.
+    /// </summary>
+    internal sealed class AppContainerProcess : IDisposable
+    {
+        private const int ErrorAlreadyExists = unchecked((int)0x800700B7);
+        private const int ErrorInsufficientBuffer = 122;
+        private const uint HandleFlagInherit = 1;
+        private const uint CreateUnicodeEnvironment = 0x00000400;
+        private const uint CreateNoWindow = 0x08000000;
+        private const uint ExtendedStartupInfoPresent = 0x00080000;
+        private const uint StartfUseStdHandles = 0x00000100;
+        private static readonly IntPtr ProcThreadAttributeHandleList = new IntPtr(0x00020002);
+        private static readonly IntPtr ProcThreadAttributeSecurityCapabilities = new IntPtr(0x00020009);
+        private static readonly FileSystemRights WorkspaceDirectoryRights =
+            FileSystemRights.ReadAndExecute | FileSystemRights.CreateFiles | FileSystemRights.CreateDirectories |
+            FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes |
+            FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+
+        public Process Process { get; private set; }
+        public Stream StandardOutput { get; private set; }
+        public Stream StandardError { get; private set; }
+
+        private AppContainerProcess(Process process, Stream stdout, Stream stderr)
+        {
+            Process = process; StandardOutput = stdout; StandardError = stderr;
+        }
+
+        public static AppContainerProcess Start(ProcessSpec spec)
+        {
+            if (spec == null) throw new ArgumentNullException(nameof(spec));
+            if (string.IsNullOrWhiteSpace(spec.SandboxRoot) || !Directory.Exists(spec.SandboxRoot))
+                throw new InvalidOperationException("Для AppContainer не задан существующий корень workspace.");
+            var workspace = Path.GetFullPath(spec.SandboxRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var cwd = Path.GetFullPath(spec.WorkingDirectory);
+            if (!IsWithin(workspace, cwd))
+                throw new InvalidOperationException("Рабочий каталог процесса находится вне workspace.");
+
+            IntPtr appSid = IntPtr.Zero, appFolderPtr = IntPtr.Zero, attributeList = IntPtr.Zero;
+            IntPtr securityCapsPtr = IntPtr.Zero, handleListPtr = IntPtr.Zero, envPtr = IntPtr.Zero;
+            IntPtr stdoutRead = IntPtr.Zero, stdoutWrite = IntPtr.Zero, stderrRead = IntPtr.Zero, stderrWrite = IntPtr.Zero;
+            IntPtr stdinRead = IntPtr.Zero, stdinWrite = IntPtr.Zero;
+            IntPtr capabilitySid = IntPtr.Zero;
+            PROCESS_INFORMATION pi = new PROCESS_INFORMATION();
+            bool processCreated = false;
+            try
+            {
+                var profileName = ProfileName(workspace);
+                appSid = GetProfileSid(profileName);
+                var sid = ToSecurityIdentifier(appSid);
+                var hr = GetAppContainerFolderPath(appSid, out appFolderPtr);
+                if (hr != 0) throw new InvalidOperationException("GetAppContainerFolderPath завершился с HRESULT 0x" + hr.ToString("X8") + ".");
+                var appFolder = Marshal.PtrToStringUni(appFolderPtr);
+                PrepareAppContainerFolders(appFolder);
+                GrantWorkspaceAccess(workspace, sid);
+                GrantExecutableAccess(Path.GetFullPath(spec.Executable), sid, workspace);
+
+                if (spec.Network)
+                {
+                    if (!ConvertStringSidToSid("S-1-15-3-1", out capabilitySid))
+                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось получить SID capability internetClient.");
+                }
+
+                var sa = new SECURITY_ATTRIBUTES { Length = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), InheritHandle = true };
+                CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0);
+                CreatePipe(out stderrRead, out stderrWrite, ref sa, 0);
+                CreatePipe(out stdinRead, out stdinWrite, ref sa, 0);
+                if (!SetHandleInformation(stdoutRead, HandleFlagInherit, 0) ||
+                    !SetHandleInformation(stderrRead, HandleFlagInherit, 0) ||
+                    !SetHandleInformation(stdinWrite, HandleFlagInherit, 0))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось ограничить наследование pipe handles.");
+
+                IntPtr attributeSize = IntPtr.Zero;
+                InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref attributeSize);
+                if (attributeSize == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось определить размер attribute list.");
+                attributeList = Marshal.AllocHGlobal(attributeSize);
+                if (!InitializeProcThreadAttributeList(attributeList, 2, 0, ref attributeSize))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось инициализировать process attribute list.");
+
+                var caps = new SECURITY_CAPABILITIES
+                {
+                    AppContainerSid = appSid,
+                    Capabilities = IntPtr.Zero,
+                    CapabilityCount = 0,
+                    Reserved = 0
+                };
+                if (spec.Network)
+                {
+                    securityCapsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES)));
+                    Marshal.StructureToPtr(new SID_AND_ATTRIBUTES { Sid = capabilitySid, Attributes = 0x00000004 }, securityCapsPtr, false);
+                    caps.Capabilities = securityCapsPtr;
+                    caps.CapabilityCount = 1;
+                }
+                var capsPtr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(SECURITY_CAPABILITIES)));
+                try
+                {
+                    Marshal.StructureToPtr(caps, capsPtr, false);
+                    if (!UpdateProcThreadAttribute(attributeList, 0, ProcThreadAttributeSecurityCapabilities,
+                        capsPtr, new UIntPtr((uint)Marshal.SizeOf(typeof(SECURITY_CAPABILITIES))), IntPtr.Zero, IntPtr.Zero))
+                        throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось назначить AppContainer token.");
+                }
+                finally { Marshal.FreeHGlobal(capsPtr); }
+
+                handleListPtr = Marshal.AllocHGlobal(IntPtr.Size * 3);
+                Marshal.WriteIntPtr(handleListPtr, 0, stdinRead);
+                Marshal.WriteIntPtr(handleListPtr, IntPtr.Size, stdoutWrite);
+                Marshal.WriteIntPtr(handleListPtr, IntPtr.Size * 2, stderrWrite);
+                if (!UpdateProcThreadAttribute(attributeList, 0, ProcThreadAttributeHandleList,
+                    handleListPtr, new UIntPtr((uint)(IntPtr.Size * 3)), IntPtr.Zero, IntPtr.Zero))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось ограничить список наследуемых handles.");
+
+                var startup = new STARTUPINFOEX();
+                startup.StartupInfo.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
+                startup.StartupInfo.dwFlags = StartfUseStdHandles;
+                startup.StartupInfo.hStdInput = stdinRead;
+                startup.StartupInfo.hStdOutput = stdoutWrite;
+                startup.StartupInfo.hStdError = stderrWrite;
+                startup.lpAttributeList = attributeList;
+
+                var environment = BuildEnvironment(spec.Env, appFolder);
+                envPtr = Marshal.StringToHGlobalUni(environment);
+                var commandLine = new StringBuilder(CommandLine.Join(new[] { spec.Executable }.Concat(spec.Args)));
+                if (commandLine.Length > 32766) throw new InvalidOperationException("Командная строка превышает лимит Windows.");
+                if (!CreateProcessW(spec.Executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
+                    ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateNoWindow,
+                    envPtr, cwd, ref startup, out pi))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessW не смог создать AppContainer процесс.");
+                processCreated = true;
+
+                CloseIfValid(ref stdoutWrite); CloseIfValid(ref stderrWrite);
+                CloseIfValid(ref stdinRead); CloseIfValid(ref stdinWrite);
+                var process = Process.GetProcessById((int)pi.dwProcessId);
+                CloseIfValid(ref pi.hThread); CloseIfValid(ref pi.hProcess);
+                var stdout = new FileStream(new SafeFileHandle(stdoutRead, true), FileAccess.Read, 16384, false);
+                stdoutRead = IntPtr.Zero;
+                var stderr = new FileStream(new SafeFileHandle(stderrRead, true), FileAccess.Read, 16384, false);
+                stderrRead = IntPtr.Zero;
+                return new AppContainerProcess(process, stdout, stderr);
+            }
+            catch
+            {
+                if (processCreated && pi.hProcess != IntPtr.Zero) { try { TerminateProcess(pi.hProcess, 1); } catch { } }
+                throw;
+            }
+            finally
+            {
+                if (attributeList != IntPtr.Zero) { DeleteProcThreadAttributeList(attributeList); Marshal.FreeHGlobal(attributeList); }
+                if (securityCapsPtr != IntPtr.Zero) Marshal.FreeHGlobal(securityCapsPtr);
+                if (handleListPtr != IntPtr.Zero) Marshal.FreeHGlobal(handleListPtr);
+                if (envPtr != IntPtr.Zero) Marshal.FreeHGlobal(envPtr);
+                if (appFolderPtr != IntPtr.Zero) CoTaskMemFree(appFolderPtr);
+                if (appSid != IntPtr.Zero) FreeSid(appSid);
+                if (capabilitySid != IntPtr.Zero) LocalFree(capabilitySid);
+                CloseIfValid(ref stdoutRead); CloseIfValid(ref stdoutWrite);
+                CloseIfValid(ref stderrRead); CloseIfValid(ref stderrWrite);
+                CloseIfValid(ref stdinRead); CloseIfValid(ref stdinWrite);
+                CloseIfValid(ref pi.hThread); CloseIfValid(ref pi.hProcess);
+            }
+        }
+
+        private static string BuildEnvironment(IDictionary<string, string> source, string appFolder)
+        {
+            var env = new Dictionary<string, string>(source ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+            var roaming = Path.Combine(appFolder, "Roaming");
+            var profile = Path.Combine(appFolder, "Profile");
+            var home = Path.Combine(appFolder, "Home");
+            var temp = Path.Combine(appFolder, "Temp");
+            var dotnet = Path.Combine(appFolder, "DotNet");
+            var nuget = Path.Combine(appFolder, "NuGet");
+            foreach (var p in new[] { roaming, profile, home, temp, dotnet, nuget }) Directory.CreateDirectory(p);
+            env["LOCALAPPDATA"] = appFolder;
+            env["APPDATA"] = roaming;
+            env["USERPROFILE"] = profile;
+            env["HOME"] = home;
+            env["TEMP"] = temp;
+            env["TMP"] = temp;
+            env["DOTNET_CLI_HOME"] = dotnet;
+            env["NUGET_PACKAGES"] = nuget;
+            env.Remove("HOMEDRIVE"); env.Remove("HOMEPATH");
+            var rows = env.OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase).Select(x => x.Key + "=" + x.Value);
+            return string.Join("\0", rows) + "\0";
+        }
+
+        private static void PrepareAppContainerFolders(string appFolder)
+        {
+            if (string.IsNullOrWhiteSpace(appFolder)) throw new InvalidOperationException("AppContainer profile path is empty.");
+            Directory.CreateDirectory(appFolder);
+            foreach (var p in new[] { "Roaming", "Profile", "Home", "Temp", "DotNet", "NuGet" })
+                Directory.CreateDirectory(Path.Combine(appFolder, p));
+        }
+
+        private static string ProfileName(string workspace)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var b = sha.ComputeHash(Encoding.UTF8.GetBytes(workspace.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).ToUpperInvariant()));
+                return "HOrchestra.CodeStudio." + BitConverter.ToString(b, 0, 16).Replace("-", "");
+            }
+        }
+
+        private static bool IsWithin(string root, string path) =>
+            path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+        private static IntPtr GetProfileSid(string name)
+        {
+            IntPtr sid;
+            var hr = CreateAppContainerProfile(name, name, "H-Orchestra Code Studio isolated workspace process", IntPtr.Zero, 0, out sid);
+            if (hr == 0) return sid;
+            if (hr == ErrorAlreadyExists)
+            {
+                if (DeriveAppContainerSidFromAppContainerName(name, out sid) == 0) return sid;
+                throw new InvalidOperationException("Не удалось получить SID существующего AppContainer profile.");
+            }
+            throw new InvalidOperationException("CreateAppContainerProfile завершился с HRESULT 0x" + hr.ToString("X8") + ".");
+        }
+
+        private static SecurityIdentifier ToSecurityIdentifier(IntPtr sid)
+        {
+            IntPtr text;
+            if (!ConvertSidToStringSid(sid, out text)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            try { return new SecurityIdentifier(Marshal.PtrToStringUni(text)); }
+            finally { LocalFree(text); }
+        }
+
+        private static void GrantWorkspaceAccess(string root, SecurityIdentifier sid)
+        {
+            EnsureTraversalAccess(root, sid);
+            var stack = new Stack<string>(); stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var dir = stack.Pop();
+                AddDirectoryRule(dir, sid, WorkspaceDirectoryRights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+                foreach (var entry in Directory.GetFileSystemEntries(dir))
+                {
+                    var attr = File.GetAttributes(entry);
+                    if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+                    if ((attr & FileAttributes.Directory) != 0) { stack.Push(entry); continue; }
+                    var rel = entry.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/');
+                    bool sensitive = WorkspaceGuard.IsSecretFile(rel);
+                    if (rel.Equals(".git/config", StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { sensitive = Sanitizer.Scan(File.ReadAllText(entry)).Count > 0; }
+                        catch (IOException) { sensitive = true; }
+                        catch (UnauthorizedAccessException) { sensitive = true; }
+                    }
+                    if (sensitive) AddFileRule(entry, sid, FileSystemRights.FullControl, AccessControlType.Deny);
+                    else AddFileRule(entry, sid, FileSystemRights.Modify, AccessControlType.Allow);
+                }
+            }
+        }
+
+        private static void GrantExecutableAccess(string executable, SecurityIdentifier sid, string workspace)
+        {
+            if (!File.Exists(executable)) throw new FileNotFoundException("Tool executable does not exist.", executable);
+            if (IsWithin(workspace, executable)) return;
+            var dir = Path.GetDirectoryName(executable);
+            EnsureTraversalAccess(dir, sid);
+            var stack = new Stack<string>(); stack.Push(dir);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                AddDirectoryRule(current, sid, FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+                foreach (var entry in Directory.GetFileSystemEntries(current))
+                {
+                    var attr = File.GetAttributes(entry);
+                    if ((attr & FileAttributes.ReparsePoint) != 0) continue;
+                    if ((attr & FileAttributes.Directory) != 0) stack.Push(entry);
+                    else AddFileRule(entry, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
+                }
+            }
+        }
+
+        private static void EnsureTraversalAccess(string path, SecurityIdentifier sid)
+        {
+            var full = Path.GetFullPath(path);
+            var root = Path.GetPathRoot(full);
+            var relative = full.Substring(root.Length);
+            var current = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            foreach (var part in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = current.Length == 0 ? part : Path.Combine(current, part);
+                if (!Directory.Exists(current)) throw new DirectoryNotFoundException(current);
+                var rights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+                AddDirectoryRule(current, sid, rights, InheritanceFlags.None);
+            }
+        }
+
+        private static void AddDirectoryRule(string path, SecurityIdentifier sid, FileSystemRights rights, InheritanceFlags inheritance)
+        {
+            var security = Directory.GetAccessControl(path, AccessControlSections.Access);
+            security.SetAccessRule(new FileSystemAccessRule(sid, rights, inheritance, PropagationFlags.None, AccessControlType.Allow));
+            Directory.SetAccessControl(path, security);
+        }
+
+        private static void AddFileRule(string path, SecurityIdentifier sid, FileSystemRights rights, AccessControlType type)
+        {
+            var security = File.GetAccessControl(path, AccessControlSections.Access);
+            security.SetAccessRule(new FileSystemAccessRule(sid, rights, type));
+            File.SetAccessControl(path, security);
+        }
+
+        public void Dispose()
+        {
+            try { StandardOutput?.Dispose(); } catch { }
+            try { StandardError?.Dispose(); } catch { }
+            try { Process?.Dispose(); } catch { }
+        }
+
+        private static void CloseIfValid(ref IntPtr handle)
+        {
+            if (handle != IntPtr.Zero && handle != new IntPtr(-1)) { CloseHandle(handle); handle = IntPtr.Zero; }
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SECURITY_ATTRIBUTES { public int Length; public IntPtr SecurityDescriptor; [MarshalAs(UnmanagedType.Bool)] public bool InheritHandle; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SID_AND_ATTRIBUTES { public IntPtr Sid; public uint Attributes; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SECURITY_CAPABILITIES { public IntPtr AppContainerSid; public IntPtr Capabilities; public uint CapabilityCount; public uint Reserved; }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb; public string lpReserved; public string lpDesktop; public string lpTitle;
+            public int dwX, dwY, dwXSize, dwYSize, dwXCountChars, dwYCountChars, dwFillAttribute;
+            public uint dwFlags; public short wShowWindow, cbReserved2; public IntPtr lpReserved2, hStdInput, hStdOutput, hStdError;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFOEX { public STARTUPINFO StartupInfo; public IntPtr lpAttributeList; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION { public IntPtr hProcess, hThread; public uint dwProcessId, dwThreadId; }
+
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+        private static extern int CreateAppContainerProfile(string name, string displayName, string description, IntPtr capabilities, uint capabilityCount, out IntPtr appContainerSid);
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+        private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr appContainerSid);
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetAppContainerFolderPath(IntPtr appContainerSid, out IntPtr path);
+        [DllImport("ole32.dll")]
+        private static extern void CoTaskMemFree(IntPtr pv);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
+        [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool ConvertStringSidToSid(string stringSid, out IntPtr sid);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr FreeSid(IntPtr sid);
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr memory);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CreatePipe(out IntPtr readPipe, out IntPtr writePipe, ref SECURITY_ATTRIBUTES attributes, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool InitializeProcThreadAttributeList(IntPtr attributeList, int attributeCount, int flags, ref IntPtr size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool UpdateProcThreadAttribute(IntPtr attributeList, uint flags, IntPtr attribute, IntPtr value, UIntPtr size, IntPtr previousValue, IntPtr returnSize);
+        [DllImport("kernel32.dll")]
+        private static extern void DeleteProcThreadAttributeList(IntPtr attributeList);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool CreateProcessW(string applicationName, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment, string currentDirectory, ref STARTUPINFOEX startupInfo, out PROCESS_INFORMATION processInformation);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr process, uint exitCode);
+        [DllImport("kernel32.dll")]
+        private static extern bool CloseHandle(IntPtr handle);
+    }
+}

@@ -149,7 +149,40 @@ namespace HOrchestra.Tests
         {
             using (var e = new Env()) using (var cts = new CancellationTokenSource())
             {
-                var ready = new TaskCompletionSource<bool>(); var t = e.Host.Tools.RunAsync(e.Ctx(t: cts.Token), Sleep(120), null, (s, err) => { if (s.Contains("ready")) ready.TrySetResult(true); }); if (await Task.WhenAny(ready.Task, t, Task.Delay(60000)) != ready.Task) throw new Exception("команда не запустилась"); Check.Eq(1, e.Host.Tools.Running.Count); await Task.Delay(500); var sw = Stopwatch.StartNew(); cts.Cancel(); var r = await t; Check.Eq("CANCELLED", r.State); Check.Eq(0, r.Alive, "живых процессов"); Check.True(r.OrphansKilled >= 0 && sw.ElapsedMilliseconds < 20000, "быстрая остановка"); Check.True(r.ExitCode == null, "код завершения не выдуман"); Check.Eq(0, e.Host.Tools.Running.Count); if (Runner.Windows) Check.Eq("job-object", r.Containment);
+                var ready = new TaskCompletionSource<bool>(); var t = e.Host.Tools.RunAsync(e.Ctx(t: cts.Token), Sleep(120), null, (s, err) => { if (s.Contains("ready")) ready.TrySetResult(true); }); if (await Task.WhenAny(ready.Task, t, Task.Delay(60000)) != ready.Task) throw new Exception("команда не запустилась"); Check.Eq(1, e.Host.Tools.Running.Count); await Task.Delay(500); var sw = Stopwatch.StartNew(); cts.Cancel(); var r = await t; Check.Eq("CANCELLED", r.State); Check.Eq(0, r.Alive, "живых процессов"); Check.True(r.OrphansKilled >= 0 && sw.ElapsedMilliseconds < 20000, "быстрая остановка"); Check.True(r.ExitCode == null, "код завершения не выдуман"); Check.Eq(0, e.Host.Tools.Running.Count); if (Runner.Windows) Check.Eq("appcontainer+job-object", r.Containment);
+            }
+        }
+
+
+        [Case("SANDBOX-04", "AppContainer: запись разрешена только в workspace; внешние файлы и существующие секреты недоступны")]
+        public static async Task AppContainerBoundary()
+        {
+            if (!Runner.Windows) throw new SkipException("AppContainer поддерживается только в Windows runner");
+            using (var e = new Env(false, ".env", "password=topsecret", "a.txt", "initial"))
+            {
+                var outside = Path.Combine(e.Dir, "outside.txt");
+                var outsideWrite = Path.Combine(e.Dir, "outside-write.txt");
+                File.WriteAllText(outside, "host-private-data");
+                var workspaceWrite = Path.Combine(e.Root, "appcontainer-write.txt");
+                var workspaceCopy = Path.Combine(e.Root, "outside-copy.txt");
+                var secretCopy = Path.Combine(e.Root, "secret-copy.txt");
+
+                var allowed = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c echo sandbox > " + CommandLine.Quote(workspaceWrite), 30));
+                Check.True(allowed.Ok, "AppContainer должен записать в workspace: " + allowed.Output);
+                Check.Eq("appcontainer+job-object", allowed.Containment, "реальная граница процесса");
+                Check.Eq("sandbox", File.ReadAllText(workspaceWrite).Trim());
+
+                var blockedRead = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c type " + CommandLine.Quote(outside) + " > " + CommandLine.Quote(workspaceCopy), 30));
+                Check.True(!blockedRead.Ok, "чтение внешнего пользовательского файла должно завершиться отказом");
+                Check.True(!File.Exists(workspaceCopy) || !File.ReadAllText(workspaceCopy).Contains("host-private-data"), "содержимое внешнего файла не должно попасть в workspace");
+
+                var blockedWrite = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c echo escaped > " + CommandLine.Quote(outsideWrite), 30));
+                Check.True(!blockedWrite.Ok, "запись вне workspace должна завершиться отказом");
+                Check.True(!File.Exists(outsideWrite), "внешний файл не должен быть создан");
+
+                var blockedSecret = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c type " + CommandLine.Quote(Path.Combine(e.Root, ".env")) + " > " + CommandLine.Quote(secretCopy), 30));
+                Check.True(!blockedSecret.Ok, "существующий файл секрета должен быть недоступен процессу");
+                Check.True(!File.Exists(secretCopy) || !File.ReadAllText(secretCopy).Contains("topsecret"), "секрет не должен попасть в выходной файл");
             }
         }
 

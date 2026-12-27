@@ -38,16 +38,31 @@ namespace HOrchestra.Agent
             try { tree = Path.DirectorySeparatorChar == '\\' ? (IProcessTree)new JobTree(spec) : new DevTree(); }
             catch (Exception e) { Send(new JObj { ["t"] = "error", ["message"] = "Не удалось создать Job Object: " + e.Message }); return 3; }
 
-            var psi = new ProcessStartInfo(spec.Executable, CommandLine.Join(spec.Args))
-                { WorkingDirectory = spec.WorkingDirectory, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
-            psi.EnvironmentVariables.Clear();
-            foreach (var e in spec.Env) psi.EnvironmentVariables[e.Key] = e.Value;
-
-            var sw = Stopwatch.StartNew(); Process p;
-            try { p = Process.Start(psi); }
-            catch (Exception e) { Send(new JObj { ["t"] = "error", ["message"] = "Не удалось запустить " + Path.GetFileName(spec.Executable) + ": " + e.Message }); return 4; }
-            p.StandardInput.Close();
-            Send(new JObj { ["t"] = "started", ["pid"] = p.Id });
+            var sw = Stopwatch.StartNew(); Process p; Stream processOut, processErr; IDisposable processOwner; AppContainerProcess appContainer = null;
+            try
+            {
+                if (Path.DirectorySeparatorChar == '\\\\')
+                {
+                    appContainer = AppContainerProcess.Start(spec);
+                    p = appContainer.Process; processOut = appContainer.StandardOutput; processErr = appContainer.StandardError; processOwner = appContainer;
+                }
+                else
+                {
+                    var psi = new ProcessStartInfo(spec.Executable, CommandLine.Join(spec.Args))
+                        { WorkingDirectory = spec.WorkingDirectory, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
+                    psi.EnvironmentVariables.Clear();
+                    foreach (var e in spec.Env) psi.EnvironmentVariables[e.Key] = e.Value;
+                    p = Process.Start(psi); p.StandardInput.Close(); processOut = p.StandardOutput.BaseStream; processErr = p.StandardError.BaseStream; processOwner = p;
+                }
+            }
+            catch (Exception e)
+            {
+                Send(new JObj { ["t"] = "error", ["message"] = "Не удалось безопасно запустить " + Path.GetFileName(spec.Executable) + ": " + e.Message });
+                return 4;
+            }
+            using (processOwner)
+            {
+            Send(new JObj { ["t"] = "started", ["pid"] = p.Id, ["containment"] = appContainer == null ? tree.Name : "appcontainer+job-object", ["network_capability"] = spec.Network });
 
             bool cancelled = false; var stop = new ManualResetEventSlim();
             new Thread(() =>
@@ -76,7 +91,7 @@ namespace HOrchestra.Agent
                 }) { IsBackground = true };
                 t.Start(); return t;
             }
-            var a = Pump(p.StandardOutput.BaseStream, "out"); var b = Pump(p.StandardError.BaseStream, "err");
+            var a = Pump(processOut, "out"); var b = Pump(processErr, "err");
 
             bool timedOut = false;
             var limit = TimeSpan.FromSeconds(Math.Max(1, spec.TimeoutSeconds));
@@ -91,8 +106,10 @@ namespace HOrchestra.Agent
             Send(new JObj
             {
                 ["t"] = "exit", ["code"] = code, ["exited"] = exited, ["timed_out"] = timedOut, ["cancelled"] = cancelled && !timedOut, ["duration_ms"] = sw.ElapsedMilliseconds,
-                ["orphans_killed"] = orphans, ["alive"] = tree.Alive(p), ["truncated"] = truncated, ["containment"] = tree.Name
+                ["orphans_killed"] = orphans, ["alive"] = tree.Alive(p), ["truncated"] = truncated,
+                ["containment"] = appContainer == null ? tree.Name : "appcontainer+job-object", ["network_capability"] = spec.Network
             });
+            }
             return 0;
         }
 

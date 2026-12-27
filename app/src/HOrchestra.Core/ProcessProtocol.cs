@@ -11,21 +11,22 @@ namespace HOrchestra.Core
     public sealed class ProcessSpec
     {
         public string RunId = Ids.New("run");
-        public string Executable; public List<string> Args = new List<string>(); public string WorkingDirectory;
+        public string Executable; public List<string> Args = new List<string>(); public string WorkingDirectory; public string SandboxRoot;
+        public bool Network;
         public Dictionary<string, string> Env = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         public int TimeoutSeconds = 600, MaxMemoryMb = 4096, MaxProcesses = 128, MaxOutputBytes = 8 * 1024 * 1024;
 
         public JObj ToJson()
         {
             var env = new JObj(); foreach (var e in Env) env[e.Key] = e.Value;
-            return new JObj { ["run_id"] = RunId, ["exe"] = Executable, ["args"] = Args, ["cwd"] = WorkingDirectory, ["env"] = env, ["timeout"] = TimeoutSeconds, ["memory_mb"] = MaxMemoryMb, ["processes"] = MaxProcesses, ["output"] = MaxOutputBytes };
+            return new JObj { ["run_id"] = RunId, ["exe"] = Executable, ["args"] = Args, ["cwd"] = WorkingDirectory, ["sandbox_root"] = SandboxRoot, ["network"] = Network, ["env"] = env, ["timeout"] = TimeoutSeconds, ["memory_mb"] = MaxMemoryMb, ["processes"] = MaxProcesses, ["output"] = MaxOutputBytes };
         }
 
         public static ProcessSpec From(JObj j)
         {
             var s = new ProcessSpec
             {
-                RunId = j.Str("run_id"), Executable = j.Str("exe"), Args = j.Strs("args"), WorkingDirectory = j.Str("cwd"),
+                RunId = j.Str("run_id"), Executable = j.Str("exe"), Args = j.Strs("args"), WorkingDirectory = j.Str("cwd"), SandboxRoot = j.Str("sandbox_root"), Network = j.Bool("network"),
                 TimeoutSeconds = j.Int("timeout", 600), MaxMemoryMb = j.Int("memory_mb", 4096), MaxProcesses = j.Int("processes", 128), MaxOutputBytes = j.Int("output", 8 * 1024 * 1024)
             };
             foreach (var e in j.Obj("env") ?? new JObj()) s.Env[e.Key] = e.Value as string ?? "";
