@@ -170,6 +170,8 @@ namespace HOrchestra.Tests
                 var allowed = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c echo sandbox > " + CommandLine.Quote(workspaceWrite), 30));
                 Check.True(allowed.Ok, "AppContainer должен записать в workspace: " + allowed.Output);
                 Check.Eq("appcontainer+job-object", allowed.Containment, "реальная граница процесса");
+                Check.True(allowed.AppContainerVerified, "токен должен подтверждать AppContainer SID");
+                Check.True(!allowed.NetworkCapabilityGranted, "internetClient capability должна отсутствовать по умолчанию");
                 Check.Eq("sandbox", File.ReadAllText(workspaceWrite).Trim());
 
                 var blockedRead = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c type " + CommandLine.Quote(outside) + " > " + CommandLine.Quote(workspaceCopy), 30));
@@ -183,6 +185,17 @@ namespace HOrchestra.Tests
                 var blockedSecret = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c type " + CommandLine.Quote(Path.Combine(e.Root, ".env")) + " > " + CommandLine.Quote(secretCopy), 30));
                 Check.True(!blockedSecret.Ok, "существующий файл секрета должен быть недоступен процессу");
                 Check.True(!File.Exists(secretCopy) || !File.ReadAllText(secretCopy).Contains("topsecret"), "секрет не должен попасть в выходной файл");
+
+                var networkAllowed = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand
+                {
+                    Executable = "cmd",
+                    Args = new List<string> { "/c", "echo", "network-capability-check" },
+                    TimeoutSeconds = 30,
+                    Network = true
+                });
+                Check.True(networkAllowed.Ok, "разрешённая network-задача должна запускаться");
+                Check.True(networkAllowed.AppContainerVerified, "AppContainer токен должен быть подтверждён и для network-задачи");
+                Check.True(networkAllowed.NetworkCapabilityGranted, "internetClient capability должна появляться только при явном разрешении network");
             }
         }
 

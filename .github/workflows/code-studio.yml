@@ -33,7 +33,17 @@ jobs:
       - name: Сборка
         run: dotnet build app/CodeStudio.sln -c Release -warnaserror:CS4014
 
-      - name: Тесты
+      - name: Изолированный Process Preflight — AppContainer, PowerShell/Python, Git
+        shell: pwsh
+        run: |
+          $preflight = @("SANDBOX-04", "TERM-01", "E2E-18")
+          foreach ($filter in $preflight) {
+            Write-Output "=== Process preflight: $filter ==="
+            & app/out/Release/HOrchestra.Tests.exe $filter
+            if ($LASTEXITCODE -ne 0) { throw "Process preflight '$filter' failed with exit code $LASTEXITCODE" }
+          }
+
+      - name: Полная регрессия
         run: |
           & app/out/Release/HOrchestra.Tests.exe --report app/out/report
           if ($LASTEXITCODE -ne 0) { throw "Не пройдено тестов: $LASTEXITCODE" }

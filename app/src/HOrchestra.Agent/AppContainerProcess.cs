@@ -41,10 +41,13 @@ namespace HOrchestra.Agent
         public Process Process { get; private set; }
         public Stream StandardOutput { get; private set; }
         public Stream StandardError { get; private set; }
+        public bool AppContainerVerified { get; private set; }
+        public bool NetworkCapabilityGranted { get; private set; }
 
-        private AppContainerProcess(Process process, Stream stdout, Stream stderr, IntPtr processHandle)
+        private AppContainerProcess(Process process, Stream stdout, Stream stderr, IntPtr processHandle, bool appContainerVerified, bool networkCapabilityGranted)
         {
             Process = process; StandardOutput = stdout; StandardError = stderr; _processHandle = processHandle;
+            AppContainerVerified = appContainerVerified; NetworkCapabilityGranted = networkCapabilityGranted;
         }
 
         // The Process instance is obtained by PID because CreateProcessW created the process.
@@ -196,6 +199,9 @@ namespace HOrchestra.Agent
                 }
                 processCreated = true;
 
+                stage = "verify created process token (AppContainer SID and capabilities)";
+                var tokenFacts = VerifyAppContainerToken(pi.hProcess, sid.Value, spec.Network);
+
                 CloseIfValid(ref stdoutWrite); CloseIfValid(ref stderrWrite);
                 CloseIfValid(ref stdinRead); CloseIfValid(ref stdinWrite);
                 var process = Process.GetProcessById((int)pi.dwProcessId);
@@ -206,7 +212,7 @@ namespace HOrchestra.Agent
                 stderrRead = IntPtr.Zero;
                 // Transfer the original CreateProcessW handle to the owner; do not close it
                 // until stdout/stderr have drained and the exit code has been captured.
-                var result = new AppContainerProcess(process, stdout, stderr, pi.hProcess);
+                var result = new AppContainerProcess(process, stdout, stderr, pi.hProcess, tokenFacts.AppContainerVerified, tokenFacts.NetworkCapabilityGranted);
                 pi.hProcess = IntPtr.Zero;
                 return result;
             }
@@ -299,12 +305,103 @@ namespace HOrchestra.Agent
             throw new InvalidOperationException("CreateAppContainerProfile завершился с HRESULT 0x" + hr.ToString("X8") + ".");
         }
 
-        private static SecurityIdentifier ToSecurityIdentifier(IntPtr sid)
+        private static SecurityIdentifier ToSecurityIdentifier(IntPtr sid) => new SecurityIdentifier(SidToString(sid));
+
+        private static string SidToString(IntPtr sid)
         {
             IntPtr text;
-            if (!ConvertSidToStringSid(sid, out text)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-            try { return new SecurityIdentifier(Marshal.PtrToStringUni(text)); }
+            if (!ConvertSidToStringSid(sid, out text))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "ConvertSidToStringSid failed.");
+            try { return Marshal.PtrToStringUni(text); }
             finally { LocalFree(text); }
+        }
+
+        private sealed class TokenFacts
+        {
+            public bool AppContainerVerified;
+            public bool NetworkCapabilityGranted;
+        }
+
+        private static TokenFacts VerifyAppContainerToken(IntPtr processHandle, string expectedAppContainerSid, bool expectedNetwork)
+        {
+            const uint TokenQuery = 0x0008;
+            const int TokenIsAppContainer = 29;
+            const int TokenCapabilities = 30;
+            const int TokenAppContainerSid = 31;
+            const string InternetClientSid = "S-1-15-3-1";
+            IntPtr token = IntPtr.Zero;
+            try
+            {
+                if (!OpenProcessToken(processHandle, TokenQuery, out token))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "OpenProcessToken failed.");
+
+                var isAppContainer = ReadTokenUInt32(token, TokenIsAppContainer) != 0;
+                if (!isAppContainer)
+                    throw new InvalidOperationException("Созданный процесс не имеет TokenIsAppContainer.");
+
+                IntPtr sidInfo = GetTokenInformationBuffer(token, TokenAppContainerSid);
+                try
+                {
+                    var actualSid = Marshal.ReadIntPtr(sidInfo);
+                    if (actualSid == IntPtr.Zero)
+                        throw new InvalidOperationException("TokenAppContainerSid пуст.");
+                    var actualSidText = SidToString(actualSid);
+                    if (!string.Equals(actualSidText, expectedAppContainerSid, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("AppContainer SID токена не совпадает с SID профиля. Expected=" + expectedAppContainerSid + "; actual=" + actualSidText);
+                }
+                finally { Marshal.FreeHGlobal(sidInfo); }
+
+                bool hasInternetClient = TokenHasCapability(token, TokenCapabilities, InternetClientSid);
+                if (hasInternetClient != expectedNetwork)
+                    throw new InvalidOperationException("internetClient capability mismatch. Expected=" + expectedNetwork + "; actual=" + hasInternetClient);
+
+                return new TokenFacts { AppContainerVerified = true, NetworkCapabilityGranted = hasInternetClient };
+            }
+            finally { if (token != IntPtr.Zero) CloseHandle(token); }
+        }
+
+        private static uint ReadTokenUInt32(IntPtr token, int informationClass)
+        {
+            IntPtr buffer = GetTokenInformationBuffer(token, informationClass);
+            try { return unchecked((uint)Marshal.ReadInt32(buffer)); }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        private static bool TokenHasCapability(IntPtr token, int informationClass, string capabilitySid)
+        {
+            IntPtr buffer = GetTokenInformationBuffer(token, informationClass);
+            try
+            {
+                int count = Marshal.ReadInt32(buffer);
+                if (count < 0 || count > 4096) throw new InvalidOperationException("Invalid TOKEN_GROUPS count: " + count);
+                int offset = IntPtr.Size == 8 ? 8 : 4;
+                int stride = Marshal.SizeOf(typeof(SID_AND_ATTRIBUTES));
+                for (int i = 0; i < count; i++)
+                {
+                    IntPtr sid = Marshal.ReadIntPtr(buffer, offset + (i * stride));
+                    if (sid != IntPtr.Zero && string.Equals(SidToString(sid), capabilitySid, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                return false;
+            }
+            finally { Marshal.FreeHGlobal(buffer); }
+        }
+
+        private static IntPtr GetTokenInformationBuffer(IntPtr token, int informationClass)
+        {
+            uint needed = 0;
+            GetTokenInformation(token, informationClass, IntPtr.Zero, 0, out needed);
+            int error = Marshal.GetLastWin32Error();
+            if (needed == 0)
+                throw new System.ComponentModel.Win32Exception(error, "GetTokenInformation did not return a buffer size for information class " + informationClass + ".");
+            IntPtr buffer = Marshal.AllocHGlobal(checked((int)needed));
+            if (!GetTokenInformation(token, informationClass, buffer, needed, out needed))
+            {
+                error = Marshal.GetLastWin32Error();
+                Marshal.FreeHGlobal(buffer);
+                throw new System.ComponentModel.Win32Exception(error, "GetTokenInformation failed for information class " + informationClass + ".");
+            }
+            return buffer;
         }
 
         private static void GrantWorkspaceAccess(string root, SecurityIdentifier sid)
@@ -445,6 +542,10 @@ namespace HOrchestra.Agent
         private static extern void DeleteProcThreadAttributeList(IntPtr attributeList);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool CreateProcessW(string applicationName, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment, string currentDirectory, ref STARTUPINFOEX startupInfo, out PROCESS_INFORMATION processInformation);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool OpenProcessToken(IntPtr process, uint desiredAccess, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError = true)]
+        private static extern bool GetTokenInformation(IntPtr token, int informationClass, IntPtr information, uint informationLength, out uint returnLength);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
         [DllImport("kernel32.dll", SetLastError = true)]

@@ -62,7 +62,9 @@ namespace HOrchestra.Agent
             }
             using (processOwner)
             {
-            Send(new JObj { ["t"] = "started", ["pid"] = p.Id, ["containment"] = appContainer == null ? tree.Name : "appcontainer+job-object", ["network_capability"] = spec.Network });
+            Send(new JObj { ["t"] = "started", ["pid"] = p.Id, ["containment"] = appContainer == null ? tree.Name : "appcontainer+job-object",
+                ["appcontainer_verified"] = appContainer != null && appContainer.AppContainerVerified,
+                ["network_capability_granted"] = appContainer != null && appContainer.NetworkCapabilityGranted });
 
             bool cancelled = false; var stop = new ManualResetEventSlim();
             new Thread(() =>
@@ -110,7 +112,9 @@ namespace HOrchestra.Agent
             {
                 ["t"] = "exit", ["code"] = code, ["exited"] = exited, ["timed_out"] = timedOut, ["cancelled"] = cancelled && !timedOut, ["duration_ms"] = sw.ElapsedMilliseconds,
                 ["orphans_killed"] = orphans, ["alive"] = tree.Alive(p), ["truncated"] = truncated,
-                ["containment"] = appContainer == null ? tree.Name : "appcontainer+job-object", ["network_capability"] = spec.Network
+                ["containment"] = appContainer == null ? tree.Name : "appcontainer+job-object",
+                ["appcontainer_verified"] = appContainer != null && appContainer.AppContainerVerified,
+                ["network_capability_granted"] = appContainer != null && appContainer.NetworkCapabilityGranted
             });
             }
             return 0;

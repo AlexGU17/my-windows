@@ -29,7 +29,7 @@ namespace HOrchestra.Hods
     {
         public string RunId, Stdout = "", Stderr = "", StdoutFile, StderrFile, Containment;
         /// <summary>null — процесс не завершился сам.</summary>
-        public int? ExitCode; public bool TimedOut, Cancelled, Truncated; public long DurationMs; public int Alive, OrphansKilled;
+        public int? ExitCode; public bool TimedOut, Cancelled, Truncated, AppContainerVerified, NetworkCapabilityGranted; public long DurationMs; public int Alive, OrphansKilled;
         public List<string> ChangedFiles = new List<string>();
         public bool Ok => ExitCode == 0 && !TimedOut && !Cancelled;
         public string State => Cancelled ? "CANCELLED" : TimedOut ? "TIMEOUT" : ExitCode == null ? "FAILED" : "EXITED";
@@ -174,12 +174,18 @@ namespace HOrchestra.Hods
                         if (!Json.TryParseObj(l, out var j)) continue;
                         switch (j.Str("t"))
                         {
-                            case "started": info.Pid = j.Int("pid"); break;
+                            case "started":
+                                info.Pid = j.Int("pid");
+                                r.AppContainerVerified = j.Bool("appcontainer_verified");
+                                r.NetworkCapabilityGranted = j.Bool("network_capability_granted");
+                                break;
                             case "out": so.Append(j.Str("d")); Out(onOutput, j.Str("d"), false); break;
                             case "err": se.Append(j.Str("d")); Out(onOutput, j.Str("d"), true); break;
                             case "error": error = j.Str("message"); break;
                             case "exit":
                                 exit = true; r.TimedOut = j.Bool("timed_out"); r.Cancelled = j.Bool("cancelled"); r.Truncated = j.Bool("truncated"); r.DurationMs = j.Long("duration_ms"); r.Alive = j.Int("alive"); r.OrphansKilled = j.Int("orphans_killed"); r.Containment = j.Str("containment");
+                                r.AppContainerVerified = j.Bool("appcontainer_verified");
+                                r.NetworkCapabilityGranted = j.Bool("network_capability_granted");
                                 if (j.Bool("exited") && !r.TimedOut && !r.Cancelled) r.ExitCode = j.Int("code"); break;
                         }
                     }
