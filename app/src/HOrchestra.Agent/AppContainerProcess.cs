@@ -68,7 +68,7 @@ namespace HOrchestra.Agent
                 var profileName = ProfileName(workspace);
                 appSid = GetProfileSid(profileName);
                 var sid = ToSecurityIdentifier(appSid);
-                var hr = GetAppContainerFolderPath(appSid, out appFolderPtr);
+                var hr = GetAppContainerFolderPath(sid.Value, out appFolderPtr);
                 if (hr != 0) throw new InvalidOperationException("GetAppContainerFolderPath завершился с HRESULT 0x" + hr.ToString("X8") + ".");
                 var appFolder = Marshal.PtrToStringUni(appFolderPtr);
                 PrepareAppContainerFolders(appFolder);
@@ -353,7 +353,7 @@ namespace HOrchestra.Agent
         [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
         private static extern int DeriveAppContainerSidFromAppContainerName(string name, out IntPtr appContainerSid);
         [DllImport("userenv.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetAppContainerFolderPath(IntPtr appContainerSid, out IntPtr path);
+        private static extern int GetAppContainerFolderPath(string appContainerSid, out IntPtr path);
         [DllImport("ole32.dll")]
         private static extern void CoTaskMemFree(IntPtr pv);
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
