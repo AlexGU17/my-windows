@@ -6,6 +6,12 @@ on:
   pull_request:
     paths: ['app/**', '.github/workflows/code-studio.yml']
   workflow_dispatch:
+    inputs:
+      release_gate:
+        description: "Require a valid Authenticode signature and enforce the installer release gate"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -47,11 +53,43 @@ jobs:
 
       - name: Установщик
         if: hashFiles('app/installer/setup.iss') != ''
-        run: ./app/installer/package.ps1 -Commit $env:GITHUB_SHA -RunId $env:GITHUB_RUN_ID
+        shell: pwsh
+        env:
+          WINDOWS_CODESIGN_CERT_BASE64: ${{ secrets.WINDOWS_CODESIGN_CERT_BASE64 }}
+          WINDOWS_CODESIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERT_PASSWORD }}
+          REQUIRE_PRODUCT_SIGNATURE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_gate == true }}
+        run: |
+          $packageArgs = @("-Commit", $env:GITHUB_SHA, "-RunId", $env:GITHUB_RUN_ID)
+          if ($env:REQUIRE_PRODUCT_SIGNATURE -eq "true") {
+            & ./app/installer/package.ps1 @packageArgs -RequireSignature
+          }
+          else {
+            & ./app/installer/package.ps1 @packageArgs
+          }
 
       - name: Установка, запуск, обновление и удаление
         if: hashFiles('app/installer/setup.iss') != ''
         run: ./app/installer/test-install.ps1
+
+      - name: Проверка Release Gate — подпись установщика
+        if: github.event_name == 'workflow_dispatch' && inputs.release_gate == true
+        shell: pwsh
+        run: |
+          $manifestPath = "app/out/package/manifest.json"
+          if (-not (Test-Path $manifestPath)) { throw "Release manifest is missing." }
+          $manifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($manifest.signing.status -ne "VALID") {
+            throw "Release Gate requires a valid product signature; status is $($manifest.signing.status)."
+          }
+          $installer = Get-ChildItem "app/out/package" -Filter "H-Orchestra-Code-Studio-*-x64.exe" -File | Select-Object -First 1
+          if (-not $installer) { throw "Signed installer is missing." }
+          $signature = Get-AuthenticodeSignature -FilePath $installer.FullName
+          if ($signature.Status -ne "Valid") { throw "Installed product signature is not valid: $($signature.Status)." }
+          if ($signature.SignerCertificate.Thumbprint -ne $manifest.signing.signer_thumbprint) {
+            throw "Installer signer does not match the manifest signer."
+          }
+          Write-Output "PASS product installer Authenticode: $($signature.SignerCertificate.Subject)"
+          Write-Output "PASS product installer SHA-256: $($manifest.installer.sha256)"
 
       - name: Отчёты
         if: always()

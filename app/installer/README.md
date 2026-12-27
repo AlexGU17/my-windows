@@ -31,3 +31,22 @@ Logs and the summary report are written to app/out/report/.
 ## Signing and data retention
 
 The generated product installer is not Authenticode-signed because no H-Orchestra product signing certificate was provided. The bundled Microsoft runtime is signature-verified before packaging. The manifest contains SHA-256 hashes. User application data in %LOCALAPPDATA%\H-Orchestra\CodeStudio is intentionally not removed by the uninstaller.
+
+
+## Authenticode signing and Release Gate
+
+A release package must be signed with an organization-controlled code-signing certificate (PFX with its private key and Code Signing EKU). Do not commit the PFX or its password.
+
+Configure the following repository Actions secrets:
+
+- WINDOWS_CODESIGN_CERT_BASE64: Base64 of the complete PFX file.
+- WINDOWS_CODESIGN_CERT_PASSWORD: PFX password.
+
+Example with GitHub CLI, run locally in a trusted workstation and not in CI logs:
+
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes(".\publisher-code-signing.pfx")) | gh secret set WINDOWS_CODESIGN_CERT_BASE64
+    gh secret set WINDOWS_CODESIGN_CERT_PASSWORD
+
+The packaging script validates the certificate validity period and Code Signing EKU, signs the published EXE/DLL files and final installer with SHA-256, requests an RFC 3161 timestamp, and verifies each Authenticode signature before writing the manifest. The manifest records the signing state, publisher subject, certificate thumbprint and signed filenames; it never includes the PFX or password.
+
+Normal push builds remain developer builds when no signing secret is configured and explicitly report UNSIGNED. To run the strict release check, start Actions -> Code Studio -> Run workflow and set release_gate = true. That run fails closed when signing credentials are missing, signing or timestamping fails, or independent Authenticode verification does not return Valid.

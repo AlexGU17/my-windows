@@ -1,7 +1,9 @@
 param(
     [string]$Commit = $env:GITHUB_SHA,
     [string]$RunId = $env:GITHUB_RUN_ID,
-    [string]$AppVersion = "0.1.0"
+    [string]$AppVersion = "0.1.0",
+    [switch]$RequireSignature,
+    [string]$TimestampServer = "http://timestamp.digicert.com"
 )
 
 $ErrorActionPreference = "Stop"
@@ -80,6 +82,75 @@ foreach ($name in $required) {
     }
 }
 
+
+$signingCertificate = $null
+$signing = [ordered]@{
+    status = "UNSIGNED"
+    signer_subject = $null
+    signer_thumbprint = $null
+    timestamp_server = $TimestampServer
+    signed_files = @()
+}
+$certificateBase64 = [Environment]::GetEnvironmentVariable("WINDOWS_CODESIGN_CERT_BASE64")
+$certificatePassword = [Environment]::GetEnvironmentVariable("WINDOWS_CODESIGN_CERT_PASSWORD")
+if (-not [string]::IsNullOrWhiteSpace($certificateBase64)) {
+    Write-Info "Importing the configured product code-signing certificate."
+    try {
+        $certificateBytes = [Convert]::FromBase64String($certificateBase64)
+        $signingCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            $certificateBytes,
+            $certificatePassword,
+            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet
+        )
+    }
+    catch {
+        throw "The product signing certificate could not be imported. Check WINDOWS_CODESIGN_CERT_BASE64 and WINDOWS_CODESIGN_CERT_PASSWORD. $($_.Exception.Message)"
+    }
+
+    if (-not $signingCertificate.HasPrivateKey) {
+        throw "The configured product signing certificate has no private key."
+    }
+    $now = Get-Date
+    if ($signingCertificate.NotBefore -gt $now -or $signingCertificate.NotAfter -le $now) {
+        throw "The product signing certificate is not currently valid."
+    }
+    $ekuExtension = $signingCertificate.Extensions | Where-Object { $_.Oid.Value -eq "2.5.29.37" } | Select-Object -First 1
+    if (-not $ekuExtension) {
+        throw "The product signing certificate does not declare an Enhanced Key Usage."
+    }
+    $eku = [System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]$ekuExtension
+    $codeSigningEku = @($eku.EnhancedKeyUsages | Where-Object { $_.Value -eq "1.3.6.1.5.5.7.3.3" })
+    if ($codeSigningEku.Count -eq 0) {
+        throw "The configured certificate does not contain the Code Signing EKU."
+    }
+
+    $signingTargets = @(Get-ChildItem -Path $publishDir -File -Recurse | Where-Object { $_.Extension -in @(".exe", ".dll") })
+    if ($signingTargets.Count -eq 0) {
+        throw "No published EXE/DLL files were found to sign."
+    }
+    foreach ($target in $signingTargets) {
+        Write-Info "Signing published binary $($target.Name)."
+        $signed = Set-AuthenticodeSignature -FilePath $target.FullName -Certificate $signingCertificate -HashAlgorithm SHA256 -TimestampServer $TimestampServer -ErrorAction Stop
+        if ($signed.Status -ne "Valid") {
+            throw "Signing failed for $($target.Name): $($signed.Status) $($signed.StatusMessage)"
+        }
+        $verified = Get-AuthenticodeSignature -FilePath $target.FullName
+        if ($verified.Status -ne "Valid") {
+            throw "Authenticode verification failed for $($target.Name): $($verified.Status)."
+        }
+        $signing.signed_files += $target.Name
+    }
+    $signing.status = "BINARIES_SIGNED"
+    $signing.signer_subject = $signingCertificate.Subject
+    $signing.signer_thumbprint = $signingCertificate.Thumbprint
+}
+elseif ($RequireSignature) {
+    throw "Release Gate requires a product signing certificate. Configure repository secrets WINDOWS_CODESIGN_CERT_BASE64 and WINDOWS_CODESIGN_CERT_PASSWORD."
+}
+else {
+    Write-Info "WARNING: no product signing certificate configured; this is a development/unsigned package."
+}
+
 Write-Info "Downloading the official .NET Framework 4.8.1 offline installer."
 if (Test-Path $runtimePath) { Remove-Item $runtimePath -Force }
 Invoke-WebRequest -Uri $runtimeUri -OutFile $runtimePath -UseBasicParsing
@@ -115,6 +186,27 @@ finally { Pop-Location }
 $installer = Get-ChildItem $packageDir -Filter "H-Orchestra-Code-Studio-*-x64.exe" -File | Select-Object -First 1
 if (-not $installer) { throw "Inno Setup did not produce an installer in $packageDir." }
 
+if ($signingCertificate) {
+    Write-Info "Signing and verifying the product installer."
+    $installerSignature = Set-AuthenticodeSignature -FilePath $installer.FullName -Certificate $signingCertificate -HashAlgorithm SHA256 -TimestampServer $TimestampServer -ErrorAction Stop
+    if ($installerSignature.Status -ne "Valid") {
+        throw "Product installer signing failed: $($installerSignature.Status) $($installerSignature.StatusMessage)"
+    }
+    $verifiedInstaller = Get-AuthenticodeSignature -FilePath $installer.FullName
+    if ($verifiedInstaller.Status -ne "Valid") {
+        throw "Product installer Authenticode verification failed: $($verifiedInstaller.Status)."
+    }
+    if ($verifiedInstaller.SignerCertificate.Thumbprint -ne $signingCertificate.Thumbprint) {
+        throw "Product installer signer thumbprint does not match the configured certificate."
+    }
+    $signing.signed_files += $installer.Name
+    $signing.status = "VALID"
+}
+elseif ($RequireSignature) {
+    throw "Release Gate cannot continue with an unsigned product installer."
+}
+
+
 $manifest = [ordered]@{
     product = "H-Orchestra Code Studio"
     app_version = $AppVersion
@@ -127,8 +219,9 @@ $manifest = [ordered]@{
         filename = $installer.Name
         sha256 = (Get-FileHash $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         bytes = $installer.Length
-        authenticode = "unsigned; no product signing certificate supplied"
+        authenticode = $signing.status
     }
+    signing = $signing
     prerequisite = [ordered]@{
         name = ".NET Framework 4.8.1 offline installer"
         filename = $runtimeName
@@ -147,3 +240,4 @@ $manifestPath = Join-Path $packageDir "manifest.json"
 $manifest | ConvertTo-Json -Depth 8 | Set-Content -Path $manifestPath -Encoding UTF8
 Write-Info "Package complete: $($installer.FullName)"
 Write-Info "SHA-256: $($manifest.installer.sha256)"
+Write-Info "Product Authenticode: $($manifest.signing.status)"
