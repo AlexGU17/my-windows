@@ -72,6 +72,7 @@ namespace HOrchestra.Agent
                 if (hr != 0) throw new InvalidOperationException("GetAppContainerFolderPath завершился с HRESULT 0x" + hr.ToString("X8") + ".");
                 var appFolder = Marshal.PtrToStringUni(appFolderPtr);
                 PrepareAppContainerFolders(appFolder);
+                EnsureTraversalAccess(workspace, sid);
                 GrantWorkspaceAccess(workspace, sid);
                 GrantExecutableAccess(Path.GetFullPath(spec.Executable), sid, workspace);
 
@@ -147,7 +148,10 @@ namespace HOrchestra.Agent
                 if (!CreateProcessW(spec.Executable, commandLine, IntPtr.Zero, IntPtr.Zero, true,
                     ExtendedStartupInfoPresent | CreateUnicodeEnvironment | CreateNoWindow,
                     envPtr, cwd, ref startup, out pi))
-                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessW не смог создать AppContainer процесс.");
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    throw new InvalidOperationException("CreateProcessW не смог создать AppContainer процесс (Win32 " + error + "): " + new System.ComponentModel.Win32Exception(error).Message);
+                }
                 processCreated = true;
 
                 CloseIfValid(ref stdoutWrite); CloseIfValid(ref stderrWrite);
@@ -287,6 +291,7 @@ namespace HOrchestra.Agent
             if (!File.Exists(executable)) throw new FileNotFoundException("Tool executable does not exist.", executable);
             if (IsWithin(workspace, executable)) return;
             var dir = Path.GetDirectoryName(executable);
+            EnsureTraversalAccess(dir, sid);
             var knownRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }.Where(x => !string.IsNullOrWhiteSpace(x));
             if (knownRoots.Any(root => IsWithin(Path.GetFullPath(root), executable))) return;
             var stack = new Stack<string>(); stack.Push(dir);
@@ -301,6 +306,22 @@ namespace HOrchestra.Agent
                     if ((attr & FileAttributes.Directory) != 0) stack.Push(entry);
                     else AddFileRule(entry, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
                 }
+            }
+        }
+
+        // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
+        private static void EnsureTraversalAccess(string path, SecurityIdentifier sid)
+        {
+            var full = Path.GetFullPath(path);
+            var volume = Path.GetPathRoot(full);
+            var current = volume.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var relative = full.Substring(volume.Length);
+            foreach (var part in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                current = current.Length == 0 ? part : Path.Combine(current, part);
+                if (!Directory.Exists(current)) throw new DirectoryNotFoundException(current);
+                var rights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+                AddDirectoryRule(current, sid, rights, InheritanceFlags.None);
             }
         }
 
