@@ -115,7 +115,7 @@ namespace HOrchestra.Agent
                 reportStage("prepare AppContainer profile folders");
                 PrepareAppContainerFolders(appFolder);
                 reportStage("grant minimal workspace traversal");
-                EnsureTraversalAccess(workspace, sid);
+                EnsureTraversalAccess(workspace, sid, reportStage);
                 reportStage("apply workspace ACL");
                 GrantWorkspaceAccess(workspace, sid);
 
@@ -634,32 +634,54 @@ namespace HOrchestra.Agent
         }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
-        private static void EnsureTraversalAccess(string path, SecurityIdentifier sid)
+        private static void EnsureTraversalAccess(string path, SecurityIdentifier sid, Action<string> onStage = null)
         {
+            Action<string> report = value =>
+            {
+                try { onStage?.Invoke(value); } catch { /* telemetry must not affect ACL setup */ }
+            };
+
+            report("workspace traversal: canonicalize path");
             var full = Path.GetFullPath(path);
             var volume = Path.GetPathRoot(full);
+            report("workspace traversal: validate volume root");
             if (string.IsNullOrWhiteSpace(volume) || !Directory.Exists(volume))
-                throw new DirectoryNotFoundException("Корень тома для AppContainer недоступен: " + volume);
+                throw new DirectoryNotFoundException("Корень тома для AppContainer недоступен.");
 
-            // Keep the volume root absolute (for example D:\). Trimming its trailing
-            // separator turns it into the drive-relative path "D:", which is not the
-            // root and leaves AppContainer unable to resolve GetCurrentDirectory/Git cwd
-            // on non-system volumes. Grant read/list/traverse on the root only; never
-            // propagate this permission to its children.
-            var rootRights = FileSystemRights.ReadAndExecute | FileSystemRights.ReadAttributes |
+            // The volume root is not a workspace. Grant only traversal/metadata rights,
+            // without directory listing and without inheritance to sibling directories.
+            var rootRights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes |
                 FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
-            AddDirectoryRule(volume, sid, rootRights, InheritanceFlags.None);
+            report("workspace traversal: read volume-root DACL");
+            var rootSecurity = Directory.GetAccessControl(volume, AccessControlSections.Access);
+            report("workspace traversal: update volume-root DACL");
+            rootSecurity.SetAccessRule(new FileSystemAccessRule(sid, rootRights, InheritanceFlags.None,
+                PropagationFlags.None, AccessControlType.Allow));
+            report("workspace traversal: write volume-root DACL");
+            Directory.SetAccessControl(volume, rootSecurity);
+            report("workspace traversal: volume-root DACL complete");
 
             var current = volume;
             var relative = full.Substring(volume.Length);
+            int component = 0;
             foreach (var part in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
             {
+                component++;
                 current = Path.Combine(current, part);
-                if (!Directory.Exists(current)) throw new DirectoryNotFoundException(current);
+                report("workspace traversal: validate parent component " + component);
+                if (!Directory.Exists(current))
+                    throw new DirectoryNotFoundException("Не найден компонент пути workspace №" + component + ".");
                 var rights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes |
                     FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
-                AddDirectoryRule(current, sid, rights, InheritanceFlags.None);
+                report("workspace traversal: read parent DACL " + component);
+                var security = Directory.GetAccessControl(current, AccessControlSections.Access);
+                security.SetAccessRule(new FileSystemAccessRule(sid, rights, InheritanceFlags.None,
+                    PropagationFlags.None, AccessControlType.Allow));
+                report("workspace traversal: write parent DACL " + component);
+                Directory.SetAccessControl(current, security);
+                report("workspace traversal: parent DACL complete " + component);
             }
+            report("workspace traversal: complete");
         }
 
         private static void AddDirectoryRule(string path, SecurityIdentifier sid, FileSystemRights rights, InheritanceFlags inheritance)
