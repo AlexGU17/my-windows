@@ -424,7 +424,7 @@ namespace HOrchestra.Agent
                         catch (IOException) { sensitive = true; }
                         catch (UnauthorizedAccessException) { sensitive = true; }
                     }
-                    if (sensitive) AddFileRule(entry, sid, FileSystemRights.FullControl, AccessControlType.Deny);
+                    if (sensitive) ProtectSensitiveFile(entry);
                     else AddFileRule(entry, sid, FileSystemRights.Modify, AccessControlType.Allow);
                 }
             }
@@ -490,6 +490,30 @@ namespace HOrchestra.Agent
         {
             var security = File.GetAccessControl(path, AccessControlSections.Access);
             security.SetAccessRule(new FileSystemAccessRule(sid, rights, type));
+            File.SetAccessControl(path, security);
+        }
+
+        private static void ProtectSensitiveFile(string path)
+        {
+            // Lowbox/AppContainer access checks use package/capability SIDs in the
+            // allow-ACE pass; a package-SID DENY ACE is not a reliable way to revoke
+            // an inherited package allow. Protect inheritance while preserving the
+            // normal user's existing permissions, then remove all package/capability
+            // allow entries from this sensitive file. The broker (running as the
+            // interactive user) retains its original access; AppContainer children
+            // have no package/capability grant with which to open the file.
+            var security = File.GetAccessControl(path, AccessControlSections.Access);
+            security.SetAccessRuleProtection(true, true);
+            var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+                .OfType<FileSystemAccessRule>()
+                .Where(rule =>
+                {
+                    var value = rule.IdentityReference.Value;
+                    return value.StartsWith("S-1-15-2-", StringComparison.OrdinalIgnoreCase) ||
+                           value.StartsWith("S-1-15-3-", StringComparison.OrdinalIgnoreCase);
+                })
+                .ToList();
+            foreach (var rule in rules) security.RemoveAccessRuleSpecific(rule);
             File.SetAccessControl(path, security);
         }
 
