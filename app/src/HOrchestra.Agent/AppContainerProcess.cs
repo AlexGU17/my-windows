@@ -8,6 +8,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
 using HOrchestra.Core;
 
@@ -81,9 +82,12 @@ namespace HOrchestra.Agent
                 }
 
                 var sa = new SECURITY_ATTRIBUTES { Length = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)), InheritHandle = true };
-                CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0);
-                CreatePipe(out stderrRead, out stderrWrite, ref sa, 0);
-                CreatePipe(out stdinRead, out stdinWrite, ref sa, 0);
+                if (!CreatePipe(out stdoutRead, out stdoutWrite, ref sa, 0))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось создать stdout pipe.");
+                if (!CreatePipe(out stderrRead, out stderrWrite, ref sa, 0))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось создать stderr pipe.");
+                if (!CreatePipe(out stdinRead, out stdinWrite, ref sa, 0))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось создать stdin pipe.");
                 if (!SetHandleInformation(stdoutRead, HandleFlagInherit, 0) ||
                     !SetHandleInformation(stderrRead, HandleFlagInherit, 0) ||
                     !SetHandleInformation(stdinWrite, HandleFlagInherit, 0))
@@ -221,6 +225,16 @@ namespace HOrchestra.Agent
             path.Equals(root, StringComparison.OrdinalIgnoreCase) ||
             path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
+        private static bool IsSensitiveFile(string relativePath)
+        {
+            var name = Path.GetFileName(relativePath);
+            return Regex.IsMatch(name,
+                @"\A(\.env(\..+)?|.*\.(pem|pfx|p12|key|ppk|kdbx|jks|keystore|snk)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|credentials(\.json)?|secrets?\.(json|ya?ml|toml)|service-account.*\.json)\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant) &&
+                !name.EndsWith(".example", StringComparison.OrdinalIgnoreCase) &&
+                !name.EndsWith(".sample", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static IntPtr GetProfileSid(string name)
         {
             IntPtr sid;
@@ -255,7 +269,7 @@ namespace HOrchestra.Agent
                     if ((attr & FileAttributes.ReparsePoint) != 0) continue;
                     if ((attr & FileAttributes.Directory) != 0) { stack.Push(entry); continue; }
                     var rel = entry.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace(Path.DirectorySeparatorChar, '/');
-                    bool sensitive = WorkspaceGuard.IsSecretFile(rel);
+                    bool sensitive = IsSensitiveFile(rel);
                     if (rel.Equals(".git/config", StringComparison.OrdinalIgnoreCase))
                     {
                         try { sensitive = Sanitizer.Scan(File.ReadAllText(entry)).Count > 0; }
