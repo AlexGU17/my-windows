@@ -21,6 +21,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  python-inventory:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - name: Inspect hosted Python runtime layout
+        shell: pwsh
+        run: |
+          $command = Get-Command python.exe -ErrorAction Stop
+          $python = $command.Source
+          $root = Split-Path -Parent $python
+          Write-Output "PYTHON_EXE=$python"
+          Write-Output "PYTHON_ROOT=$root"
+          Write-Output "ROOT_FILES:"
+          Get-ChildItem -LiteralPath $root -File | Sort-Object Name | ForEach-Object {
+            Write-Output ("FILE {0} {1}" -f $_.Name, $_.Length)
+          }
+          Write-Output "ROOT_DIRECTORIES:"
+          Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name | ForEach-Object {
+            Write-Output ("DIR {0}" -f $_.Name)
+          }
+          Write-Output "STDLIB_ARCHIVES:"
+          Get-ChildItem -LiteralPath $root -File -Filter "python*.zip" -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Output ("ZIP {0} {1}" -f $_.Name, $_.Length)
+          }
+          foreach ($name in @("Lib", "DLLs", "Lib\site-packages")) {
+            $path = Join-Path $root $name
+            if (Test-Path -LiteralPath $path -PathType Container) {
+              $count = (Get-ChildItem -LiteralPath $path -File -Recurse -ErrorAction SilentlyContinue | Measure-Object).Count
+              Write-Output ("FILE_COUNT {0}={1}" -f $name, $count)
+            }
+          }
+
   windows:
     runs-on: windows-2022
     timeout-minutes: 30
