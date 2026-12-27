@@ -216,6 +216,7 @@ namespace HOrchestra.Hods
                                 break;
                             case "started":
                                 info.Pid = j.Int("pid");
+                                r.Containment = j.Str("containment");
                                 r.AppContainerVerified = j.Bool("appcontainer_verified");
                                 r.NetworkCapabilityGranted = j.Bool("network_capability_granted");
                                 break;
