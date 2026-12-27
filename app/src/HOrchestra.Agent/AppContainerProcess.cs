@@ -360,7 +360,7 @@ namespace HOrchestra.Agent
         private static extern bool ConvertSidToStringSid(IntPtr sid, out IntPtr stringSid);
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool ConvertStringSidToSid(string stringSid, out IntPtr sid);
-        [DllImport("kernel32.dll")]
+        [DllImport("advapi32.dll")]
         private static extern IntPtr FreeSid(IntPtr sid);
         [DllImport("kernel32.dll")]
         private static extern IntPtr LocalFree(IntPtr memory);
