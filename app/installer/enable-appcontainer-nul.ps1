@@ -25,7 +25,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 
-public static class HcsNulDeviceAcl
+public static class HcsNulDeviceAcl_0437747
 {
     private const uint ReadControl = 0x00020000;
     private const uint WriteDac = 0x00040000;
@@ -209,10 +209,10 @@ public static class HcsNulDeviceAcl
 }
 '@
 
-if (-not ("HcsNulDeviceAcl" -as [type])) {
+if (-not ("HcsNulDeviceAcl_0437747" -as [type])) {
     Add-Type -TypeDefinition $nativeSource -Language CSharp
 }
-[HcsNulDeviceAcl]::EnsureAccess()
+[HcsNulDeviceAcl_0437747]::EnsureAccess()
 Write-Output "PASS: NUL DACL grants only the required standard read/write mask to the AppContainer package groups; unrelated ACEs were preserved."
 
 if ($InstallTask) {
