@@ -648,18 +648,22 @@ namespace HOrchestra.Agent
             if (string.IsNullOrWhiteSpace(volume) || !Directory.Exists(volume))
                 throw new DirectoryNotFoundException("Корень тома для AppContainer недоступен.");
 
-            // The volume root is not a workspace. Grant only traversal/metadata rights,
-            // without directory listing and without inheritance to sibling directories.
-            var rootRights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes |
-                FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
-            report("workspace traversal: read volume-root DACL");
+            // D:\ on hosted Windows runners is the root of the ephemeral workspace volume.
+            // Writing its DACL may trigger volume-wide ACL processing and block for minutes.
+            // Do not mutate the volume root. Read its current DACL and record whether the
+            // per-package AppContainer SID already has traversal rights; then only update
+            // the concrete parent directories below the root. If the volume root does not
+            // permit traversal, the subsequent working-directory probe must fail closed.
+            report("workspace traversal: inspect volume-root DACL (read-only)");
             var rootSecurity = Directory.GetAccessControl(volume, AccessControlSections.Access);
-            report("workspace traversal: update volume-root DACL");
-            rootSecurity.SetAccessRule(new FileSystemAccessRule(sid, rootRights, InheritanceFlags.None,
-                PropagationFlags.None, AccessControlType.Allow));
-            report("workspace traversal: write volume-root DACL");
-            Directory.SetAccessControl(volume, rootSecurity);
-            report("workspace traversal: volume-root DACL complete");
+            var rootRules = rootSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier))
+                .OfType<FileSystemAccessRule>()
+                .Where(rule => rule.IdentityReference.Value.Equals(sid.Value, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            bool rootAllowsTraversal = rootRules.Any(rule =>
+                rule.AccessControlType == AccessControlType.Allow &&
+                (rule.FileSystemRights & (FileSystemRights.Traverse | FileSystemRights.ReadAndExecute)) != 0);
+            report("workspace traversal: volume-root DACL inspected; package-specific-traverse=" + rootAllowsTraversal);
 
             var current = volume;
             var relative = full.Substring(volume.Length);

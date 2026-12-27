@@ -161,12 +161,49 @@ namespace HOrchestra.Hods
             if (!File.Exists(_agent)) throw new FileNotFoundException("Не найден Local Agent: " + _agent);
             bool win = Path.DirectorySeparatorChar == '\\';
             var psi = new ProcessStartInfo(win ? _agent : "mono", win ? "" : CommandLine.Quote(_agent)) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, StandardOutputEncoding = new UTF8Encoding(false, true) };
-            var r = new ToolResult { RunId = spec.RunId }; var so = new StringBuilder(); var se = new StringBuilder(); string error = null; bool exit = false;
+            var launchWatch = Stopwatch.StartNew();
+            var r = new ToolResult { RunId = spec.RunId }; var so = new StringBuilder(); var se = new StringBuilder(); string error = null; bool exit = false; bool watchdogExpired = false;
             using (var p = Process.Start(psi))
             {
                 var input = p.StandardInput.BaseStream; var line = new UTF8Encoding(false).GetBytes(Json.Write(spec.ToJson()) + "\n");
                 input.Write(line, 0, line.Length); input.Flush();
-                using (token.Register(() => { try { var b = Encoding.ASCII.GetBytes("cancel\n"); input.Write(b, 0, b.Length); input.Flush(); } catch (IOException) { } catch (ObjectDisposedException) { } }))
+
+                // Agent starts the requested tool only after AppContainer setup completes.
+                // Its internal command timeout cannot protect this setup phase. Bound the
+                // entire broker/Agent exchange externally; killing Agent closes its Job
+                // Object handle, which applies KILL_ON_JOB_CLOSE to its complete process tree.
+                var watchdogSeconds = Math.Max(30, Math.Min(900, spec.TimeoutSeconds + 45));
+                using (var watchdog = new Timer(_ =>
+                {
+                    try
+                    {
+                        if (!p.HasExited)
+                        {
+                            watchdogExpired = true;
+                            p.Kill();
+                        }
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (NotSupportedException) { }
+                }, null, TimeSpan.FromSeconds(watchdogSeconds), Timeout.InfiniteTimeSpan))
+                using (token.Register(() =>
+                {
+                    try
+                    {
+                        var b = Encoding.ASCII.GetBytes("cancel\n");
+                        input.Write(b, 0, b.Length); input.Flush();
+                    }
+                    catch (IOException) { }
+                    catch (ObjectDisposedException) { }
+                    // If Local Agent is blocked before starting its stdin reader (for
+                    // example during ACL setup), cancellation must still terminate the
+                    // broker process and close its Job Object.
+                    try { if (!p.HasExited) p.Kill(); }
+                    catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                    catch (NotSupportedException) { }
+                }))
                 {
                     string l;
                     while ((l = p.StandardOutput.ReadLine()) != null)
@@ -197,8 +234,18 @@ namespace HOrchestra.Hods
                 if (!p.WaitForExit(10000)) p.Kill();
             }
             if (error != null) throw new InvalidOperationException(error);
+            if (!exit && (watchdogExpired || token.IsCancellationRequested))
+            {
+                r.TimedOut = watchdogExpired;
+                r.Cancelled = token.IsCancellationRequested;
+                r.DurationMs = launchWatch.ElapsedMilliseconds;
+                r.Stderr = watchdogExpired
+                    ? "Local Agent watchdog terminated a process blocked during AppContainer setup after " + launchWatch.ElapsedMilliseconds + " ms."
+                    : "Local Agent was terminated while cancellation was pending.";
+                return r;
+            }
             if (!exit) throw new InvalidOperationException("Local Agent завершился без отчёта; результат команды неизвестен");
-            r.Stdout = so.ToString(); r.Stderr = se.ToString();
+            r.Stdout = so.ToString(); r.Stderr = se.ToString(); r.DurationMs = r.DurationMs > 0 ? r.DurationMs : launchWatch.ElapsedMilliseconds;
             return r;
         }
 
