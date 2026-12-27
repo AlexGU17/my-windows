@@ -505,7 +505,6 @@ namespace HOrchestra.Agent
                 AddDirectoryRule(dir, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
             }
         }
-        }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
         private static void EnsureTraversalAccess(string path, SecurityIdentifier sid)
