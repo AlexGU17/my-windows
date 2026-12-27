@@ -163,7 +163,7 @@ namespace HOrchestra.Tests
                 Action<string, bool> trace = (message, isError) =>
                     Console.WriteLine("[SANDBOX-04 {0}] {1}", isError ? "TRACE" : "OUTPUT", message.TrimEnd());
                 Console.WriteLine("[SANDBOX-04] Probe 1/6: CMD working directory");
-                var cwdProbe = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c cd", 15), null, trace);
+                var cwdProbe = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c \"chcp 65001>nul & cd\"", 15), null, trace);
                 Console.WriteLine("[SANDBOX-04] Probe 1 result: state={0}; exit={1}; duration_ms={2}; appcontainer={3}; stderr={4}",
                     cwdProbe.State, cwdProbe.ExitCode, cwdProbe.DurationMs, cwdProbe.AppContainerVerified, cwdProbe.Stderr);
                 Check.True(cwdProbe.Ok && cwdProbe.Stdout.IndexOf(e.Root, StringComparison.OrdinalIgnoreCase) >= 0,
