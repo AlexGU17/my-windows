@@ -43,7 +43,9 @@ namespace HOrchestra.Agent
             {
                 if (Path.DirectorySeparatorChar == '\\')
                 {
-                    appContainer = AppContainerProcess.Start(spec);
+                    Send(new JObj { ["t"] = "stage", ["stage"] = "Agent entering AppContainer setup" });
+                    appContainer = AppContainerProcess.Start(spec, stage =>
+                        Send(new JObj { ["t"] = "stage", ["stage"] = stage }));
                     p = appContainer.Process; processOut = appContainer.StandardOutput; processErr = appContainer.StandardError; processOwner = appContainer;
                 }
                 else

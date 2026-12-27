@@ -160,7 +160,12 @@ namespace HOrchestra.Tests
             if (!Runner.Windows) throw new SkipException("AppContainer поддерживается только в Windows runner");
             using (var e = new Env(false, ".env", "password=topsecret", "a.txt", "initial"))
             {
-                var cwdProbe = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c cd", 30));
+                Action<string, bool> trace = (message, isError) =>
+                    Console.WriteLine("[SANDBOX-04 {0}] {1}", isError ? "TRACE" : "OUTPUT", message.TrimEnd());
+                Console.WriteLine("[SANDBOX-04] Probe 1/6: CMD working directory");
+                var cwdProbe = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c cd", 15), null, trace);
+                Console.WriteLine("[SANDBOX-04] Probe 1 result: state={0}; exit={1}; duration_ms={2}; appcontainer={3}",
+                    cwdProbe.State, cwdProbe.ExitCode, cwdProbe.DurationMs, cwdProbe.AppContainerVerified);
                 Check.True(cwdProbe.Ok && cwdProbe.Stdout.IndexOf(e.Root, StringComparison.OrdinalIgnoreCase) >= 0,
                     "AppContainer must resolve its current working directory: " + cwdProbe.Output);
 
@@ -171,32 +176,43 @@ namespace HOrchestra.Tests
                 var workspaceCopy = Path.Combine(e.Root, "outside-copy.txt");
                 var secretCopy = Path.Combine(e.Root, "secret-copy.txt");
 
-                var allowed = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c echo sandbox > " + CommandLine.Quote(workspaceWrite), 30));
+                Console.WriteLine("[SANDBOX-04] Probe 2/6: workspace write");
+                var allowed = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c echo sandbox > " + CommandLine.Quote(workspaceWrite), 15), null, trace);
+                Console.WriteLine("[SANDBOX-04] Probe 2 result: state={0}; exit={1}; duration_ms={2}", allowed.State, allowed.ExitCode, allowed.DurationMs);
                 Check.True(allowed.Ok, "AppContainer должен записать в workspace: " + allowed.Output);
                 Check.Eq("appcontainer+job-object", allowed.Containment, "реальная граница процесса");
                 Check.True(allowed.AppContainerVerified, "токен должен подтверждать AppContainer SID");
                 Check.True(!allowed.NetworkCapabilityGranted, "internetClient capability должна отсутствовать по умолчанию");
                 Check.Eq("sandbox", File.ReadAllText(workspaceWrite).Trim());
 
-                var blockedRead = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c type " + CommandLine.Quote(outside) + " > " + CommandLine.Quote(workspaceCopy), 30));
+                Console.WriteLine("[SANDBOX-04] Probe 3/6: deny external read");
+                var blockedRead = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c type " + CommandLine.Quote(outside) + " > " + CommandLine.Quote(workspaceCopy), 15), null, trace);
+                Console.WriteLine("[SANDBOX-04] Probe 3 result: state={0}; exit={1}; duration_ms={2}", blockedRead.State, blockedRead.ExitCode, blockedRead.DurationMs);
                 Check.True(!blockedRead.Ok, "чтение внешнего пользовательского файла должно завершиться отказом");
                 Check.True(!File.Exists(workspaceCopy) || !File.ReadAllText(workspaceCopy).Contains("host-private-data"), "содержимое внешнего файла не должно попасть в workspace");
 
-                var blockedWrite = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c echo escaped > " + CommandLine.Quote(outsideWrite), 30));
+                Console.WriteLine("[SANDBOX-04] Probe 4/6: deny external write");
+                var blockedWrite = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c echo escaped > " + CommandLine.Quote(outsideWrite), 15), null, trace);
+                Console.WriteLine("[SANDBOX-04] Probe 4 result: state={0}; exit={1}; duration_ms={2}", blockedWrite.State, blockedWrite.ExitCode, blockedWrite.DurationMs);
                 Check.True(!blockedWrite.Ok, "запись вне workspace должна завершиться отказом");
                 Check.True(!File.Exists(outsideWrite), "внешний файл не должен быть создан");
 
-                var blockedSecret = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c type " + CommandLine.Quote(Path.Combine(e.Root, ".env")) + " > " + CommandLine.Quote(secretCopy), 30));
+                Console.WriteLine("[SANDBOX-04] Probe 5/6: deny existing .env read");
+                var blockedSecret = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /d /c type " + CommandLine.Quote(Path.Combine(e.Root, ".env")) + " > " + CommandLine.Quote(secretCopy), 15), null, trace);
+                Console.WriteLine("[SANDBOX-04] Probe 5 result: state={0}; exit={1}; duration_ms={2}", blockedSecret.State, blockedSecret.ExitCode, blockedSecret.DurationMs);
                 Check.True(!blockedSecret.Ok, "существующий файл секрета должен быть недоступен процессу");
                 Check.True(!File.Exists(secretCopy) || !File.ReadAllText(secretCopy).Contains("topsecret"), "секрет не должен попасть в выходной файл");
 
+                Console.WriteLine("[SANDBOX-04] Probe 6/6: explicit network capability token");
                 var networkAllowed = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand
                 {
                     Executable = "cmd",
-                    Args = new List<string> { "/c", "echo", "network-capability-check" },
-                    TimeoutSeconds = 30,
+                    Args = new List<string> { "/d", "/c", "echo", "network-capability-check" },
+                    TimeoutSeconds = 15,
                     Network = true
-                });
+                }, null, trace);
+                Console.WriteLine("[SANDBOX-04] Probe 6 result: state={0}; exit={1}; duration_ms={2}; network_capability={3}",
+                    networkAllowed.State, networkAllowed.ExitCode, networkAllowed.DurationMs, networkAllowed.NetworkCapabilityGranted);
                 Check.True(networkAllowed.Ok, "разрешённая network-задача должна запускаться");
                 Check.True(networkAllowed.AppContainerVerified, "AppContainer токен должен быть подтверждён и для network-задачи");
                 Check.True(networkAllowed.NetworkCapabilityGranted, "internetClient capability должна появляться только при явном разрешении network");

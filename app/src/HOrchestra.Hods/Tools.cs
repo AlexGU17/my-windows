@@ -174,6 +174,9 @@ namespace HOrchestra.Hods
                         if (!Json.TryParseObj(l, out var j)) continue;
                         switch (j.Str("t"))
                         {
+                            case "stage":
+                                Out(onOutput, "[AppContainer stage] " + j.Str("stage") + "\n", true);
+                                break;
                             case "started":
                                 info.Pid = j.Int("pid");
                                 r.AppContainerVerified = j.Bool("appcontainer_verified");
