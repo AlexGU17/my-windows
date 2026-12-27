@@ -95,12 +95,15 @@ namespace HOrchestra.Agent
 
             bool timedOut = false;
             var limit = TimeSpan.FromSeconds(Math.Max(1, spec.TimeoutSeconds));
-            while (!p.WaitForExit(50))
+            bool WaitForExit(int milliseconds) => appContainer != null ? appContainer.WaitForExit(milliseconds) : p.WaitForExit(milliseconds);
+            bool HasExited() => appContainer != null ? appContainer.HasExited : p.HasExited;
+            int ExitCode() => appContainer != null ? appContainer.ExitCode : p.ExitCode;
+            while (!WaitForExit(50))
             {
                 if (sw.Elapsed > limit) timedOut = true;
-                if (timedOut || stop.IsSet) { tree.KillAll(p); p.WaitForExit(5000); break; }
+                if (timedOut || stop.IsSet) { tree.KillAll(p); WaitForExit(5000); break; }
             }
-            bool exited = p.HasExited; int code = exited ? p.ExitCode : -1;
+            bool exited = HasExited(); int code = exited ? ExitCode() : -1;
             int orphans = tree.KillAll(p); // дочерние процессы не должны пережить команду
             a.Join(3000); b.Join(3000);
             Send(new JObj

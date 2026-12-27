@@ -37,13 +37,42 @@ namespace HOrchestra.Agent
             FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes |
             FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
 
+        private IntPtr _processHandle;
         public Process Process { get; private set; }
         public Stream StandardOutput { get; private set; }
         public Stream StandardError { get; private set; }
 
-        private AppContainerProcess(Process process, Stream stdout, Stream stderr)
+        private AppContainerProcess(Process process, Stream stdout, Stream stderr, IntPtr processHandle)
         {
-            Process = process; StandardOutput = stdout; StandardError = stderr;
+            Process = process; StandardOutput = stdout; StandardError = stderr; _processHandle = processHandle;
+        }
+
+        // The Process instance is obtained by PID because CreateProcessW created the process.
+        // On .NET Framework, WaitForExit may close the transient handle for GetProcessById(),
+        // after which ExitCode can throw NoProcessHandle. Keep and query the original Win32
+        // process handle returned by CreateProcessW instead.
+        public bool WaitForExit(int milliseconds)
+        {
+            if (_processHandle == IntPtr.Zero) throw new ObjectDisposedException(nameof(AppContainerProcess));
+            var result = WaitForSingleObject(_processHandle, unchecked((uint)Math.Max(0, milliseconds)));
+            if (result == 0) return true;          // WAIT_OBJECT_0
+            if (result == 0x102) return false;     // WAIT_TIMEOUT
+            if (result == 0xFFFFFFFF) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            throw new InvalidOperationException("Unexpected WaitForSingleObject result: 0x" + result.ToString("X8"));
+        }
+
+        public bool HasExited => WaitForExit(0);
+
+        public int ExitCode
+        {
+            get
+            {
+                if (!HasExited) throw new InvalidOperationException("Нельзя получить ExitCode до завершения процесса.");
+                uint code;
+                if (!GetExitCodeProcess(_processHandle, out code))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Не удалось получить код завершения AppContainer-процесса.");
+                return unchecked((int)code);
+            }
         }
 
         public static AppContainerProcess Start(ProcessSpec spec)
@@ -170,12 +199,16 @@ namespace HOrchestra.Agent
                 CloseIfValid(ref stdoutWrite); CloseIfValid(ref stderrWrite);
                 CloseIfValid(ref stdinRead); CloseIfValid(ref stdinWrite);
                 var process = Process.GetProcessById((int)pi.dwProcessId);
-                CloseIfValid(ref pi.hThread); CloseIfValid(ref pi.hProcess);
+                CloseIfValid(ref pi.hThread);
                 var stdout = new FileStream(new SafeFileHandle(stdoutRead, true), FileAccess.Read, 16384, false);
                 stdoutRead = IntPtr.Zero;
                 var stderr = new FileStream(new SafeFileHandle(stderrRead, true), FileAccess.Read, 16384, false);
                 stderrRead = IntPtr.Zero;
-                return new AppContainerProcess(process, stdout, stderr);
+                // Transfer the original CreateProcessW handle to the owner; do not close it
+                // until stdout/stderr have drained and the exit code has been captured.
+                var result = new AppContainerProcess(process, stdout, stderr, pi.hProcess);
+                pi.hProcess = IntPtr.Zero;
+                return result;
             }
             catch (Exception ex)
             {
@@ -358,6 +391,7 @@ namespace HOrchestra.Agent
             try { StandardOutput?.Dispose(); } catch { }
             try { StandardError?.Dispose(); } catch { }
             try { Process?.Dispose(); } catch { }
+            CloseIfValid(ref _processHandle);
         }
 
         private static void CloseIfValid(ref IntPtr handle)
@@ -411,6 +445,10 @@ namespace HOrchestra.Agent
         private static extern void DeleteProcThreadAttributeList(IntPtr attributeList);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool CreateProcessW(string applicationName, StringBuilder commandLine, IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags, IntPtr environment, string currentDirectory, ref STARTUPINFOEX startupInfo, out PROCESS_INFORMATION processInformation);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateProcess(IntPtr process, uint exitCode);
         [DllImport("kernel32.dll")]
