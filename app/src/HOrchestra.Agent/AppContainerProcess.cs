@@ -244,7 +244,6 @@ namespace HOrchestra.Agent
 
         private static void GrantWorkspaceAccess(string root, SecurityIdentifier sid)
         {
-            EnsureTraversalAccess(root, sid);
             var stack = new Stack<string>(); stack.Push(root);
             while (stack.Count > 0)
             {
@@ -274,7 +273,8 @@ namespace HOrchestra.Agent
             if (!File.Exists(executable)) throw new FileNotFoundException("Tool executable does not exist.", executable);
             if (IsWithin(workspace, executable)) return;
             var dir = Path.GetDirectoryName(executable);
-            EnsureTraversalAccess(dir, sid);
+            var knownRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }.Where(x => !string.IsNullOrWhiteSpace(x));
+            if (knownRoots.Any(root => IsWithin(Path.GetFullPath(root), executable))) return;
             var stack = new Stack<string>(); stack.Push(dir);
             while (stack.Count > 0)
             {
@@ -287,21 +287,6 @@ namespace HOrchestra.Agent
                     if ((attr & FileAttributes.Directory) != 0) stack.Push(entry);
                     else AddFileRule(entry, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
                 }
-            }
-        }
-
-        private static void EnsureTraversalAccess(string path, SecurityIdentifier sid)
-        {
-            var full = Path.GetFullPath(path);
-            var root = Path.GetPathRoot(full);
-            var relative = full.Substring(root.Length);
-            var current = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            foreach (var part in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                current = current.Length == 0 ? part : Path.Combine(current, part);
-                if (!Directory.Exists(current)) throw new DirectoryNotFoundException(current);
-                var rights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
-                AddDirectoryRule(current, sid, rights, InheritanceFlags.None);
             }
         }
 

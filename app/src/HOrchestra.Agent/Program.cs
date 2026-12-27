@@ -41,7 +41,7 @@ namespace HOrchestra.Agent
             var sw = Stopwatch.StartNew(); Process p; Stream processOut, processErr; IDisposable processOwner; AppContainerProcess appContainer = null;
             try
             {
-                if (Path.DirectorySeparatorChar == '\\\\')
+                if (Path.DirectorySeparatorChar == '\\')
                 {
                     appContainer = AppContainerProcess.Start(spec);
                     p = appContainer.Process; processOut = appContainer.StandardOutput; processErr = appContainer.StandardError; processOwner = appContainer;
