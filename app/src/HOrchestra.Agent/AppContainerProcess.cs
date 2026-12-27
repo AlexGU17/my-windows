@@ -656,14 +656,19 @@ namespace HOrchestra.Agent
             // permit traversal, the subsequent working-directory probe must fail closed.
             report("workspace traversal: inspect volume-root DACL (read-only)");
             var rootSecurity = Directory.GetAccessControl(volume, AccessControlSections.Access);
-            var rootRules = rootSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier))
+            var allRootRules = rootSecurity.GetAccessRules(true, true, typeof(SecurityIdentifier))
                 .OfType<FileSystemAccessRule>()
-                .Where(rule => rule.IdentityReference.Value.Equals(sid.Value, StringComparison.OrdinalIgnoreCase))
                 .ToList();
-            bool rootAllowsTraversal = rootRules.Any(rule =>
+            bool AllowsTraversal(string identitySid) => allRootRules.Any(rule =>
+                rule.IdentityReference.Value.Equals(identitySid, StringComparison.OrdinalIgnoreCase) &&
                 rule.AccessControlType == AccessControlType.Allow &&
                 (rule.FileSystemRights & (FileSystemRights.Traverse | FileSystemRights.ReadAndExecute)) != 0);
-            report("workspace traversal: volume-root DACL inspected; package-specific-traverse=" + rootAllowsTraversal);
+            bool packageAllowsTraversal = AllowsTraversal(sid.Value);
+            bool allPackagesAllowsTraversal = AllowsTraversal("S-1-15-2-1");
+            bool restrictedPackagesAllowsTraversal = AllowsTraversal("S-1-15-2-2");
+            report("workspace traversal: volume-root DACL inspected; package=" + packageAllowsTraversal +
+                "; all-application-packages=" + allPackagesAllowsTraversal +
+                "; all-restricted-application-packages=" + restrictedPackagesAllowsTraversal);
 
             var current = volume;
             var relative = full.Substring(volume.Length);
