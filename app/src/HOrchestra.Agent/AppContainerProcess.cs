@@ -447,20 +447,17 @@ namespace HOrchestra.Agent
                 return;
 
             var dir = Path.GetDirectoryName(executable);
-            EnsureTraversalAccess(dir, sid);
-            var stack = new Stack<string>(); stack.Push(dir);
-            while (stack.Count > 0)
-            {
-                var current = stack.Pop();
-                AddDirectoryRule(current, sid, FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
-                foreach (var entry in Directory.GetFileSystemEntries(current))
-                {
-                    var attr = File.GetAttributes(entry);
-                    if ((attr & FileAttributes.ReparsePoint) != 0) continue;
-                    if ((attr & FileAttributes.Directory) != 0) stack.Push(entry);
-                    else AddFileRule(entry, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
-                }
-            }
+            var parent = Path.GetDirectoryName(dir);
+            if (!string.IsNullOrWhiteSpace(parent)) EnsureTraversalAccess(parent, sid);
+
+            // Grant read/execute on the selected toolchain root with inheritance instead
+            // of rewriting every file recursively. This keeps the package SID read-only,
+            // works for Python's large Lib/DLLs trees, and avoids minutes of ACL churn.
+            // The process still cannot write to the toolchain because this ACE contains
+            // only ReadAndExecute; writes remain limited to the workspace and profile.
+            var toolchainRights = FileSystemRights.ReadAndExecute | FileSystemRights.Traverse |
+                FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+            AddDirectoryRule(dir, sid, toolchainRights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
         }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.

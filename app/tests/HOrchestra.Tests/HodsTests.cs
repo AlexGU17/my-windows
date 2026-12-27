@@ -241,7 +241,13 @@ namespace HOrchestra.Tests
         [Case("TERM-01", "Аргументы передаются дословно, метасимволы оболочки не выполняются")]
         public static async Task Quoting()
         {
-            using (var e = new Env()) { e.NeedPython(); var args = new[] { "a b", "c\"d", "e\\", "f\\\"g", "", "$(whoami)", "x;y&z|w", "Кириллица" }; e.Files("p.py", "import sys,json\nprint(json.dumps(sys.argv[1:]))\n"); var r = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand { Executable = Env.Py, Args = new[] { "p.py" }.Concat(args).ToList() }); Check.Eq(string.Join("¦", args), string.Join("¦", ((List<object>)Json.Parse(r.Stdout.Trim())).Cast<string>())); }
+            using (var e = new Env())
+            {
+                e.NeedPython();
+                var pythonPath = ProcessEnvironment.Find(Env.Py, e.Root);
+                Console.WriteLine("Python executable resolved to: " + pythonPath);
+                var args = new[] { "a b", "c\"d", "e\\", "f\\\"g", "", "$(whoami)", "x;y&z|w", "Кириллица" }; e.Files("p.py", "import sys,json\nprint(json.dumps(sys.argv[1:]))\n"); var r = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand { Executable = Env.Py, Args = new[] { "p.py" }.Concat(args).ToList() }); Check.Eq(string.Join("¦", args), string.Join("¦", ((List<object>)Json.Parse(r.Stdout.Trim())).Cast<string>()));
+            }
         }
 
         [Case("E2E-18,WIN-02", "Git: status, diff, commit после подтверждения, push запрещён без разрешения")]
