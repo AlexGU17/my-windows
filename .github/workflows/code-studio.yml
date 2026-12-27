@@ -65,6 +65,12 @@ jobs:
       - name: Сборка
         run: dotnet build app/CodeStudio.sln -c Release -warnaserror:CS4014
 
+      - name: Configure Windows NUL device for AppContainer Git compatibility
+        shell: pwsh
+        run: |
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File app/installer/enable-appcontainer-nul.ps1 -ApplyOnly
+          if ($LASTEXITCODE -ne 0) { throw "AppContainer NUL device ACL setup failed with exit code $LASTEXITCODE" }
+
       - name: Изолированный Process Preflight — AppContainer, PowerShell/Python, Git
         shell: pwsh
         run: |

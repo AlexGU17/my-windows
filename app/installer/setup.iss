@@ -48,6 +48,7 @@ Name: "desktopicon"; Description: "Создать ярлык на рабочем
 ; Prerequisite is embedded in the setup but installed only when required.
 Source: "..\out\prereq\ndp481.exe"; DestDir: "{tmp}"; DestName: "ndp481.exe"; Flags: dontcopy
 Source: "..\out\publish\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "enable-appcontainer-nul.ps1"; DestDir: "{app}\tools"; Flags: ignoreversion; AfterInstall: ConfigureAppContainerNul
 
 [Icons]
 Name: "{group}\H-Orchestra Code Studio"; Filename: "{app}\HOrchestra.CodeStudio.exe"
@@ -60,6 +61,9 @@ Root: HKLM64; Subkey: "Software\H-Orchestra\CodeStudio"; ValueType: string; Valu
 
 [Run]
 Filename: "{app}\HOrchestra.CodeStudio.exe"; Description: "Запустить H-Orchestra Code Studio"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
+[UninstallRun]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File ""{app}\tools\enable-appcontainer-nul.ps1"" -RemoveTask"; Flags: runhidden waituntilterminated
 
 [Code]
 const
@@ -74,6 +78,23 @@ begin
        'SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full',
        'Release', ReleaseValue) then
     Result := ReleaseValue;
+end;
+
+
+procedure ConfigureAppContainerNul;
+var
+  ResultCode: Integer;
+  ScriptPath: String;
+  PowerShellPath: String;
+  Parameters: String;
+begin
+  ScriptPath := ExpandConstant('{app}\tools\enable-appcontainer-nul.ps1');
+  PowerShellPath := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  Parameters := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptPath + '" -InstallTask';
+  if not Exec(PowerShellPath, Parameters, '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    RaiseException('Не удалось запустить настройку AppContainer NUL: ' + SysErrorMessage(ResultCode));
+  if ResultCode <> 0 then
+    RaiseException('Не удалось настроить доступ AppContainer к Windows NUL. Код: ' + IntToStr(ResultCode));
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
