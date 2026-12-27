@@ -59,12 +59,11 @@ jobs:
           WINDOWS_CODESIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERT_PASSWORD }}
           REQUIRE_PRODUCT_SIGNATURE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_gate == true }}
         run: |
-          $packageArgs = @("-Commit", $env:GITHUB_SHA, "-RunId", $env:GITHUB_RUN_ID)
           if ($env:REQUIRE_PRODUCT_SIGNATURE -eq "true") {
-            & ./app/installer/package.ps1 @packageArgs -RequireSignature
+            & ./app/installer/package.ps1 -Commit "$env:GITHUB_SHA" -RunId "$env:GITHUB_RUN_ID" -AppVersion "0.1.0" -RequireSignature
           }
           else {
-            & ./app/installer/package.ps1 @packageArgs
+            & ./app/installer/package.ps1 -Commit "$env:GITHUB_SHA" -RunId "$env:GITHUB_RUN_ID" -AppVersion "0.1.0"
           }
 
       - name: Установка, запуск, обновление и удаление
