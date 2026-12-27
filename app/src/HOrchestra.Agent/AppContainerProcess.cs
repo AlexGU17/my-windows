@@ -434,10 +434,20 @@ namespace HOrchestra.Agent
         {
             if (!File.Exists(executable)) throw new FileNotFoundException("Tool executable does not exist.", executable);
             if (IsWithin(workspace, executable)) return;
+
+            // Windows and Program Files are protected OS/application roots. They already
+            // carry system-managed ACLs for packaged/AppContainer applications. Do not try
+            // to rewrite ACLs on Windows directories (for example System32) before this check:
+            // hosted runners and hardened workstations correctly reject such writes.
+            var knownRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(Path.GetFullPath)
+                .ToArray();
+            if (knownRoots.Any(root => IsWithin(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), executable)))
+                return;
+
             var dir = Path.GetDirectoryName(executable);
             EnsureTraversalAccess(dir, sid);
-            var knownRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }.Where(x => !string.IsNullOrWhiteSpace(x));
-            if (knownRoots.Any(root => IsWithin(Path.GetFullPath(root), executable))) return;
             var stack = new Stack<string>(); stack.Push(dir);
             while (stack.Count > 0)
             {
