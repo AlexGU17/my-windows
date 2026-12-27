@@ -36,7 +36,7 @@ public static class HcsNulDeviceAcl_0437747
     private const uint NulAccessMask = 0x001201BF;
     private const int SeFileObject = 1;
     private const uint DaclSecurityInformation = 0x00000004;
-    private const int AclSizeInformation = 2;
+    private const int AclSizeInformationClass = 2;
     private const byte AccessAllowedAceType = 0;
     private const int GrantAccess = 1;
     private const int TrusteeIsSid = 0;
@@ -192,7 +192,7 @@ public static class HcsNulDeviceAcl_0437747
     {
         if (acl == IntPtr.Zero) return false;
         AclSizeInformation info;
-        if (!GetAclInformation(acl, out info, (uint)Marshal.SizeOf(typeof(AclSizeInformation)), AclSizeInformation))
+        if (!GetAclInformation(acl, out info, (uint)Marshal.SizeOf(typeof(AclSizeInformation)), AclSizeInformationClass))
             throw new Win32Exception(Marshal.GetLastWin32Error(), "GetAclInformation failed.");
 
         for (uint i = 0; i < info.AceCount; i++)
