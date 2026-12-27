@@ -246,7 +246,23 @@ namespace HOrchestra.Tests
                 e.NeedPython();
                 var pythonPath = ProcessEnvironment.Find(Env.Py, e.Root);
                 Console.WriteLine("Python executable resolved to: " + pythonPath);
-                var args = new[] { "a b", "c\"d", "e\\", "f\\\"g", "", "$(whoami)", "x;y&z|w", "Кириллица" }; e.Files("p.py", "import sys,json\nprint(json.dumps(sys.argv[1:]))\n"); var r = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand { Executable = Env.Py, Args = new[] { "p.py" }.Concat(args).ToList() }); Check.Eq(string.Join("¦", args), string.Join("¦", ((List<object>)Json.Parse(r.Stdout.Trim())).Cast<string>()));
+
+                // Separate interpreter startup/imports from argv quoting so a failure
+                // tells us which Python stage is blocked by the AppContainer ACL.
+                var smoke = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand
+                {
+                    Executable = Env.Py,
+                    Args = new List<string> { "-S", "-c", "import sys,json; print('PYTHON_READY')" },
+                    TimeoutSeconds = 30
+                });
+                Check.True(smoke.Ok && smoke.Stdout.Contains("PYTHON_READY"),
+                    "Python stdlib startup failed: state=" + smoke.State + "; exit=" + smoke.ExitCode +
+                    "; alive=" + smoke.Alive + "; stdout=" + smoke.Stdout + "; stderr=" + smoke.Stderr);
+
+                var args = new[] { "a b", "c\"d", "e\\", "f\\\"g", "", "$(whoami)", "x;y&z|w", "Кириллица" }; e.Files("p.py", "import sys,json\nprint(json.dumps(sys.argv[1:]))\n"); var r = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand { Executable = Env.Py, Args = new[] { "p.py" }.Concat(args).ToList(), TimeoutSeconds = 30 });
+                Check.True(r.Ok, "Python argv command failed: state=" + r.State + "; exit=" + r.ExitCode +
+                    "; alive=" + r.Alive + "; stdout=" + r.Stdout + "; stderr=" + r.Stderr);
+                Check.Eq(string.Join("¦", args), string.Join("¦", ((List<object>)Json.Parse(r.Stdout.Trim())).Cast<string>()));
             }
         }
 

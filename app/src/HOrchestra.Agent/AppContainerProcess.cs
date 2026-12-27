@@ -450,14 +450,61 @@ namespace HOrchestra.Agent
             var parent = Path.GetDirectoryName(dir);
             if (!string.IsNullOrWhiteSpace(parent)) EnsureTraversalAccess(parent, sid);
 
-            // Grant read/execute on the selected toolchain root with inheritance instead
-            // of rewriting every file recursively. This keeps the package SID read-only,
-            // works for Python's large Lib/DLLs trees, and avoids minutes of ACL churn.
-            // The process still cannot write to the toolchain because this ACE contains
-            // only ReadAndExecute; writes remain limited to the workspace and profile.
             var toolchainRights = FileSystemRights.ReadAndExecute | FileSystemRights.Traverse |
                 FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+            if (Path.GetFileName(executable).Equals("python.exe", StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(Path.Combine(dir, "Lib")) && Directory.Exists(Path.Combine(dir, "DLLs")))
+            {
+                GrantPythonRuntimeAccess(dir, sid, toolchainRights);
+                return;
+            }
+
+            // Generic toolchain: inherit read/execute only within the selected executable
+            // directory; never grant writes outside the workspace and AppContainer profile.
             AddDirectoryRule(dir, sid, toolchainRights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+        }
+
+        private static void GrantPythonRuntimeAccess(string root, SecurityIdentifier sid, FileSystemRights rights)
+        {
+            // Do not place an inheritable ACE on the entire Python x64 directory: hosted
+            // Python distributions also contain site-packages, Tcl, docs and caches.
+            // Grant the root itself read/list/traverse only, then scope inheritable ACLs
+            // to the runtime DLL and standard-library trees used by the interpreter.
+            AddDirectoryRule(root, sid, rights, InheritanceFlags.None);
+
+            foreach (var file in Directory.GetFiles(root))
+            {
+                var name = Path.GetFileName(file);
+                var ext = Path.GetExtension(file);
+                if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".pyd", StringComparison.OrdinalIgnoreCase) ||
+                    ext.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith("._pth", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".manifest", StringComparison.OrdinalIgnoreCase))
+                    AddFileRule(file, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
+            }
+
+            var dlls = Path.Combine(root, "DLLs");
+            AddDirectoryRule(dlls, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+
+            var lib = Path.Combine(root, "Lib");
+            AddDirectoryRule(lib, sid, rights, InheritanceFlags.None);
+            foreach (var file in Directory.GetFiles(lib))
+                AddFileRule(file, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
+
+            foreach (var dir in Directory.GetDirectories(lib))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.Equals("site-packages", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("test", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("tests", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                AddDirectoryRule(dir, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+            }
+        }
         }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
