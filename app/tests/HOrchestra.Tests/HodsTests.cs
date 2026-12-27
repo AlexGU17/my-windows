@@ -252,11 +252,11 @@ namespace HOrchestra.Tests
                 var smoke = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand
                 {
                     Executable = Env.Py,
-                    Args = new List<string> { "-S", "-c", "import sys,json; print('PYTHON_READY')" },
-                    TimeoutSeconds = 30
+                    Args = new List<string> { "-S", "-c", "import sys,json; print(json.dumps({'ready':True,'exe':sys.executable}))" },
+                    TimeoutSeconds = 45
                 });
-                Check.True(smoke.Ok && smoke.Stdout.Contains("PYTHON_READY"),
-                    "Python stdlib startup failed: state=" + smoke.State + "; exit=" + smoke.ExitCode +
+                Check.True(smoke.Ok && smoke.Stdout.Contains("ToolchainCache") && smoke.Stdout.Contains("true"),
+                    "Python isolated runtime startup failed: state=" + smoke.State + "; exit=" + smoke.ExitCode +
                     "; alive=" + smoke.Alive + "; stdout=" + smoke.Stdout + "; stderr=" + smoke.Stderr);
 
                 var args = new[] { "a b", "c\"d", "e\\", "f\\\"g", "", "$(whoami)", "x;y&z|w", "Кириллица" }; e.Files("p.py", "import sys,json\nprint(json.dumps(sys.argv[1:]))\n"); var r = await e.Host.Tools.RunAsync(e.Ctx(), new ToolCommand { Executable = Env.Py, Args = new[] { "p.py" }.Concat(args).ToList(), TimeoutSeconds = 30 });

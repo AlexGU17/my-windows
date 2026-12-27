@@ -112,8 +112,23 @@ namespace HOrchestra.Agent
                 EnsureTraversalAccess(workspace, sid);
                 stage = "apply workspace ACL";
                 GrantWorkspaceAccess(workspace, sid);
-                stage = "apply executable/toolchain ACL";
-                GrantExecutableAccess(Path.GetFullPath(spec.Executable), sid, workspace);
+
+                stage = "prepare isolated executable/toolchain";
+                var originalExecutable = Path.GetFullPath(spec.Executable);
+                if (IsPythonRuntime(originalExecutable))
+                {
+                    var isolatedPython = PreparePythonRuntimeCopy(originalExecutable, appFolder, sid);
+                    spec.Executable = isolatedPython;
+                    var pythonRoot = Path.GetDirectoryName(isolatedPython);
+                    spec.Env["PYTHONHOME"] = pythonRoot;
+                    var existingPath = spec.Env.TryGetValue("PATH", out var pathValue) ? pathValue : "";
+                    spec.Env["PATH"] = pythonRoot + Path.PathSeparator + existingPath;
+                }
+                if (!IsWithin(appFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), Path.GetFullPath(spec.Executable)))
+                {
+                    stage = "apply executable/toolchain ACL";
+                    GrantExecutableAccess(Path.GetFullPath(spec.Executable), sid, workspace);
+                }
 
                 if (spec.Network)
                 {
@@ -430,15 +445,173 @@ namespace HOrchestra.Agent
             }
         }
 
+        private static bool IsPythonRuntime(string executable)
+        {
+            var root = Path.GetDirectoryName(executable);
+            return Path.GetFileName(executable).Equals("python.exe", StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(Path.Combine(root, "Lib")) &&
+                Directory.Exists(Path.Combine(root, "DLLs"));
+        }
+
+        private static string PreparePythonRuntimeCopy(string executable, string appFolder, SecurityIdentifier sid)
+        {
+            var sourceRoot = Path.GetDirectoryName(Path.GetFullPath(executable));
+            var fingerprint = FingerprintPythonRuntime(sourceRoot, executable);
+            var cacheParent = Path.Combine(appFolder, "ToolchainCache");
+            Directory.CreateDirectory(cacheParent);
+
+            // The package SID receives read/execute only on ToolchainCache. The ordinary
+            // interactive user retains inherited modify rights so the broker can provision
+            // and refresh the cached runtime. An ACL marker prevents repeated DACL rewrites.
+            var aclMarker = Path.Combine(cacheParent, ".hcs-acl-ready");
+            if (!File.Exists(aclMarker))
+            {
+                ProtectToolchainDirectory(cacheParent, sid);
+                File.WriteAllText(aclMarker, "AppContainer Python cache ACL v1", new UTF8Encoding(false));
+            }
+
+            var targetRoot = Path.Combine(cacheParent, "python-" + fingerprint.Substring(0, 20));
+            var targetExecutable = Path.Combine(targetRoot, "python.exe");
+            var completeMarker = Path.Combine(targetRoot, ".copy-complete");
+            if (File.Exists(targetExecutable) && File.Exists(completeMarker))
+                return targetExecutable;
+
+            // A previous interrupted copy is discarded by the broker. The container has
+            // no write permission to this tree, so it cannot replace the marker or runtime.
+            if (Directory.Exists(targetRoot)) Directory.Delete(targetRoot, true);
+            Directory.CreateDirectory(targetRoot);
+
+            foreach (var file in Directory.GetFiles(sourceRoot))
+            {
+                var name = Path.GetFileName(file);
+                var extension = Path.GetExtension(file);
+                bool required =
+                    name.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("pythonw.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("python3.exe", StringComparison.OrdinalIgnoreCase) ||
+                    (name.StartsWith("python", StringComparison.OrdinalIgnoreCase) &&
+                        (extension.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                         extension.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
+                         name.EndsWith("._pth", StringComparison.OrdinalIgnoreCase))) ||
+                    name.StartsWith("vcruntime", StringComparison.OrdinalIgnoreCase) &&
+                        extension.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                    name.EndsWith(".manifest", StringComparison.OrdinalIgnoreCase);
+                if (required) File.Copy(file, Path.Combine(targetRoot, name), true);
+            }
+
+            CopyPythonDirectory(Path.Combine(sourceRoot, "DLLs"), Path.Combine(targetRoot, "DLLs"));
+            CopyPythonDirectory(Path.Combine(sourceRoot, "Lib"), Path.Combine(targetRoot, "Lib"));
+            var tcl = Path.Combine(sourceRoot, "tcl");
+            if (Directory.Exists(tcl)) CopyPythonDirectory(tcl, Path.Combine(targetRoot, "tcl"));
+
+            if (!File.Exists(targetExecutable) || !File.Exists(Path.Combine(targetRoot, "python312.dll")))
+                throw new InvalidOperationException("Isolated Python runtime copy is incomplete: python.exe/python312.dll is missing.");
+
+            File.WriteAllText(completeMarker, fingerprint, new UTF8Encoding(false));
+            return targetExecutable;
+        }
+
+        private static void ProtectToolchainDirectory(string path, SecurityIdentifier sid)
+        {
+            var security = Directory.GetAccessControl(path, AccessControlSections.Access);
+            security.SetAccessRuleProtection(true, true);
+            var inheritedAppRules = security.GetAccessRules(true, true, typeof(SecurityIdentifier))
+                .OfType<FileSystemAccessRule>()
+                .Where(rule =>
+                {
+                    var value = rule.IdentityReference.Value;
+                    return value.StartsWith("S-1-15-2-", StringComparison.OrdinalIgnoreCase) ||
+                           value.StartsWith("S-1-15-3-", StringComparison.OrdinalIgnoreCase);
+                })
+                .ToList();
+            foreach (var rule in inheritedAppRules) security.RemoveAccessRuleSpecific(rule);
+            security.SetAccessRule(new FileSystemAccessRule(
+                sid,
+                FileSystemRights.ReadAndExecute,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            Directory.SetAccessControl(path, security);
+        }
+
+        private static string FingerprintPythonRuntime(string root, string executable)
+        {
+            var rows = new List<string>();
+            foreach (var file in Directory.GetFiles(root))
+            {
+                var name = Path.GetFileName(file);
+                var ext = Path.GetExtension(file);
+                if (name.Equals("python.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("pythonw.exe", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("python3.exe", StringComparison.OrdinalIgnoreCase) ||
+                    (name.StartsWith("python", StringComparison.OrdinalIgnoreCase) &&
+                        (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+                         ext.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
+                         name.EndsWith("._pth", StringComparison.OrdinalIgnoreCase))) ||
+                    name.StartsWith("vcruntime", StringComparison.OrdinalIgnoreCase) &&
+                        ext.Equals(".dll", StringComparison.OrdinalIgnoreCase))
+                    rows.Add(FileFingerprint(file));
+            }
+            foreach (var directory in new[] { Path.Combine(root, "DLLs"), Path.Combine(root, "Lib"), Path.Combine(root, "tcl") })
+                if (Directory.Exists(directory))
+                    AppendPythonTreeFingerprint(directory, root, rows);
+
+            rows.Sort(StringComparer.OrdinalIgnoreCase);
+            rows.Add("version=" + FileVersionInfo.GetVersionInfo(executable).FileVersion);
+            using (var sha = SHA256.Create())
+            {
+                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n", rows)));
+                return BitConverter.ToString(bytes).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        private static string FileFingerprint(string path)
+        {
+            var info = new FileInfo(path);
+            return path + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
+        }
+
+        private static void AppendPythonTreeFingerprint(string directory, string root, List<string> rows)
+        {
+            foreach (var file in Directory.GetFiles(directory))
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                rows.Add(FileFingerprint(file));
+            }
+            foreach (var child in Directory.GetDirectories(directory))
+            {
+                var name = Path.GetFileName(child);
+                if (name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase)) continue;
+                if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                AppendPythonTreeFingerprint(child, root, rows);
+            }
+        }
+
+        private static void CopyPythonDirectory(string source, string destination)
+        {
+            if (!Directory.Exists(source)) throw new DirectoryNotFoundException("Python runtime directory is missing: " + source);
+            Directory.CreateDirectory(destination);
+            foreach (var file in Directory.GetFiles(source))
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+            }
+            foreach (var child in Directory.GetDirectories(source))
+            {
+                var name = Path.GetFileName(child);
+                if (name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase)) continue;
+                if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                CopyPythonDirectory(child, Path.Combine(destination, name));
+            }
+        }
+
         private static void GrantExecutableAccess(string executable, SecurityIdentifier sid, string workspace)
         {
             if (!File.Exists(executable)) throw new FileNotFoundException("Tool executable does not exist.", executable);
             if (IsWithin(workspace, executable)) return;
 
-            // Windows and Program Files are protected OS/application roots. They already
-            // carry system-managed ACLs for packaged/AppContainer applications. Do not try
-            // to rewrite ACLs on Windows directories (for example System32) before this check:
-            // hosted runners and hardened workstations correctly reject such writes.
+            // Windows and Program Files are protected OS/application roots. Their existing
+            // ACLs already permit AppContainer package execution; never rewrite them.
             var knownRoots = new[] { Environment.GetFolderPath(Environment.SpecialFolder.Windows), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) }
                 .Where(x => !string.IsNullOrWhiteSpace(x))
                 .Select(Path.GetFullPath)
@@ -449,74 +622,9 @@ namespace HOrchestra.Agent
             var dir = Path.GetDirectoryName(executable);
             var parent = Path.GetDirectoryName(dir);
             if (!string.IsNullOrWhiteSpace(parent)) EnsureTraversalAccess(parent, sid);
-
             var toolchainRights = FileSystemRights.ReadAndExecute | FileSystemRights.Traverse |
                 FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
-            if (Path.GetFileName(executable).Equals("python.exe", StringComparison.OrdinalIgnoreCase) &&
-                Directory.Exists(Path.Combine(dir, "Lib")) && Directory.Exists(Path.Combine(dir, "DLLs")))
-            {
-                GrantPythonRuntimeAccess(dir, sid, toolchainRights);
-                return;
-            }
-
-            // Generic toolchain: inherit read/execute only within the selected executable
-            // directory; never grant writes outside the workspace and AppContainer profile.
             AddDirectoryRule(dir, sid, toolchainRights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
-        }
-
-        private static void GrantPythonRuntimeAccess(string root, SecurityIdentifier sid, FileSystemRights rights)
-        {
-            // Do not place an inheritable ACE on the entire Python x64 directory: hosted
-            // Python distributions also contain site-packages, Tcl, docs and caches.
-            // Grant the root itself read/list/traverse only, then scope inheritable ACLs
-            // to the runtime DLL and standard-library trees used by the interpreter.
-            AddDirectoryRule(root, sid, rights, InheritanceFlags.None);
-
-            foreach (var file in Directory.GetFiles(root))
-            {
-                var name = Path.GetFileName(file);
-                var ext = Path.GetExtension(file);
-                if (ext.Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".pyd", StringComparison.OrdinalIgnoreCase) ||
-                    ext.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
-                    name.EndsWith("._pth", StringComparison.OrdinalIgnoreCase) ||
-                    name.EndsWith(".manifest", StringComparison.OrdinalIgnoreCase))
-                    AddFileRule(file, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
-            }
-
-            var dlls = Path.Combine(root, "DLLs");
-            AddDirectoryRule(dlls, sid, rights, InheritanceFlags.ObjectInherit);
-
-            var lib = Path.Combine(root, "Lib");
-            GrantPythonReadOnlyTree(lib, sid, rights);
-        }
-
-        private static void GrantPythonReadOnlyTree(string root, SecurityIdentifier sid, FileSystemRights rights)
-        {
-            // AppContainer needs read/execute on stdlib modules, but the Python distribution
-            // may also contain a very large site-packages tree. Give each stdlib directory
-            // an inheritable ACE for immediate files only (ObjectInherit, no ContainerInherit),
-            // and explicitly visit child directories. This avoids one recursive NTFS ACL
-            // propagation across site-packages, Tcl, docs and caches.
-            var stack = new Stack<string>();
-            stack.Push(root);
-            while (stack.Count > 0)
-            {
-                var directory = stack.Pop();
-                AddDirectoryRule(directory, sid, rights, InheritanceFlags.ObjectInherit);
-                foreach (var child in Directory.GetDirectories(directory))
-                {
-                    var name = Path.GetFileName(child);
-                    if (name.Equals("site-packages", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("test", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("tests", StringComparison.OrdinalIgnoreCase) ||
-                        name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
-                    stack.Push(child);
-                }
-            }
         }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
