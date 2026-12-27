@@ -486,15 +486,37 @@ namespace HOrchestra.Agent
             }
 
             var dlls = Path.Combine(root, "DLLs");
-            AddDirectoryRule(dlls, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+            AddDirectoryRule(dlls, sid, rights, InheritanceFlags.ObjectInherit);
 
             var lib = Path.Combine(root, "Lib");
-            // One inheritable read/execute ACE on Lib covers both loose stdlib modules
-            // and nested packages (json, encodings, re, collections, etc.) without
-            // repeatedly rewriting ACLs on every immediate subdirectory. No write
-            // permission is granted; sensitive files inside the workspace remain
-            // protected by ProtectSensitiveFile before the process is launched.
-            AddDirectoryRule(lib, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+            GrantPythonReadOnlyTree(lib, sid, rights);
+        }
+
+        private static void GrantPythonReadOnlyTree(string root, SecurityIdentifier sid, FileSystemRights rights)
+        {
+            // AppContainer needs read/execute on stdlib modules, but the Python distribution
+            // may also contain a very large site-packages tree. Give each stdlib directory
+            // an inheritable ACE for immediate files only (ObjectInherit, no ContainerInherit),
+            // and explicitly visit child directories. This avoids one recursive NTFS ACL
+            // propagation across site-packages, Tcl, docs and caches.
+            var stack = new Stack<string>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var directory = stack.Pop();
+                AddDirectoryRule(directory, sid, rights, InheritanceFlags.ObjectInherit);
+                foreach (var child in Directory.GetDirectories(directory))
+                {
+                    var name = Path.GetFileName(child);
+                    if (name.Equals("site-packages", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("test", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("tests", StringComparison.OrdinalIgnoreCase) ||
+                        name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                    stack.Push(child);
+                }
+            }
         }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
