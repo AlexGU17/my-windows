@@ -632,13 +632,26 @@ namespace HOrchestra.Agent
         {
             var full = Path.GetFullPath(path);
             var volume = Path.GetPathRoot(full);
-            var current = volume.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.IsNullOrWhiteSpace(volume) || !Directory.Exists(volume))
+                throw new DirectoryNotFoundException("Корень тома для AppContainer недоступен: " + volume);
+
+            // Keep the volume root absolute (for example D:\). Trimming its trailing
+            // separator turns it into the drive-relative path "D:", which is not the
+            // root and leaves AppContainer unable to resolve GetCurrentDirectory/Git cwd
+            // on non-system volumes. Grant read/list/traverse on the root only; never
+            // propagate this permission to its children.
+            var rootRights = FileSystemRights.ReadAndExecute | FileSystemRights.ReadAttributes |
+                FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+            AddDirectoryRule(volume, sid, rootRights, InheritanceFlags.None);
+
+            var current = volume;
             var relative = full.Substring(volume.Length);
             foreach (var part in relative.Split(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries))
             {
-                current = current.Length == 0 ? part : Path.Combine(current, part);
+                current = Path.Combine(current, part);
                 if (!Directory.Exists(current)) throw new DirectoryNotFoundException(current);
-                var rights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
+                var rights = FileSystemRights.Traverse | FileSystemRights.ReadAttributes |
+                    FileSystemRights.ReadPermissions | FileSystemRights.Synchronize;
                 AddDirectoryRule(current, sid, rights, InheritanceFlags.None);
             }
         }

@@ -160,6 +160,10 @@ namespace HOrchestra.Tests
             if (!Runner.Windows) throw new SkipException("AppContainer поддерживается только в Windows runner");
             using (var e = new Env(false, ".env", "password=topsecret", "a.txt", "initial"))
             {
+                var cwdProbe = await e.Host.Tools.RunAsync(e.Ctx(), ToolCommand.Parse("cmd /c cd", 30));
+                Check.True(cwdProbe.Ok && cwdProbe.Stdout.IndexOf(e.Root, StringComparison.OrdinalIgnoreCase) >= 0,
+                    "AppContainer must resolve its current working directory: " + cwdProbe.Output);
+
                 var outside = Path.Combine(e.Dir, "outside.txt");
                 var outsideWrite = Path.Combine(e.Dir, "outside-write.txt");
                 File.WriteAllText(outside, "host-private-data");
