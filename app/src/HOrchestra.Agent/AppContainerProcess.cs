@@ -489,21 +489,12 @@ namespace HOrchestra.Agent
             AddDirectoryRule(dlls, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
 
             var lib = Path.Combine(root, "Lib");
-            AddDirectoryRule(lib, sid, rights, InheritanceFlags.None);
-            foreach (var file in Directory.GetFiles(lib))
-                AddFileRule(file, sid, FileSystemRights.ReadAndExecute, AccessControlType.Allow);
-
-            foreach (var dir in Directory.GetDirectories(lib))
-            {
-                var name = Path.GetFileName(dir);
-                if (name.Equals("site-packages", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("test", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("tests", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
-                AddDirectoryRule(dir, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
-            }
+            // One inheritable read/execute ACE on Lib covers both loose stdlib modules
+            // and nested packages (json, encodings, re, collections, etc.) without
+            // repeatedly rewriting ACLs on every immediate subdirectory. No write
+            // permission is granted; sensitive files inside the workspace remain
+            // protected by ProtectSensitiveFile before the process is launched.
+            AddDirectoryRule(lib, sid, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
         }
 
         // Grant only traversal on path components outside the workspace; never grant directory listing or writes.
